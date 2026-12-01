@@ -170,6 +170,20 @@ const INITIATIVE_FIELDS = {
 export const DB_REVIEW_STAGES = ['day1', 'day2', 'day3', 'final'];
 export const DB_REVIEW_OUTCOMES = ['Approved', 'Not approved'];
 
+// Validates a { day1, day2, day3, final } budget review object. Returns { review } or { error }.
+export function cleanDbReview(v) {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return { error: 'dbReview must be an object' };
+  const review = {};
+  for (const stage of DB_REVIEW_STAGES) {
+    const outcome = v[stage] ?? null;
+    if (outcome !== null && !DB_REVIEW_OUTCOMES.includes(outcome)) {
+      return { error: `DB review ${stage} must be ${DB_REVIEW_OUTCOMES.join(' or ')}, or empty` };
+    }
+    review[stage] = outcome;
+  }
+  return { review };
+}
+
 // NPD-level VBI importance rolled up from its epics: any High → High; otherwise any
 // Mid → Medium; otherwise all Low → Low. Unrated / no-response epics don't count.
 export function npdImportance(epicLevels) {
@@ -201,15 +215,8 @@ function cleanInitiative(body, partial) {
       if (v === null || typeof v !== 'object') return { error: `${k} must be an object` };
       data[k] = v;
     } else if (kind === 'review') {
-      if (v === null || typeof v !== 'object' || Array.isArray(v)) return { error: 'dbReview must be an object' };
-      const review = {};
-      for (const stage of DB_REVIEW_STAGES) {
-        const outcome = v[stage] ?? null;
-        if (outcome !== null && !DB_REVIEW_OUTCOMES.includes(outcome)) {
-          return { error: `DB review ${stage} must be ${DB_REVIEW_OUTCOMES.join(' or ')}, or empty` };
-        }
-        review[stage] = outcome;
-      }
+      const { review, error } = cleanDbReview(v);
+      if (error) return { error };
       data[k] = review;
     }
   }

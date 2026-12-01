@@ -1,7 +1,31 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma.js';
+import { cleanDbReview } from './products.js';
 
 const router = Router();
+
+// Development stage gate (same stages as the initiative's gate, managed per epic)
+const STAGE_KEYS = ['concept', 'bizCase', 'development', 'deliveryReadiness', 'regulatoryCompliance', 'commercialApproval', 'gtm', 'channelPartner', 'salesEnable', 'launch'];
+const STAGE_STATUSES = ['complete', 'in-progress', 'at-risk', 'planned', 'not-started', 'not-applicable'];
+
+// Returns { stages } or { error }
+function cleanStages(v) {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return { error: 'stages must be an object' };
+  const stages = {};
+  for (const [key, s] of Object.entries(v)) {
+    if (!STAGE_KEYS.includes(key)) return { error: `Unknown stage: ${key}` };
+    if (s === null || typeof s !== 'object' || Array.isArray(s)) return { error: `Stage ${key} must be an object` };
+    if (s.status != null && !STAGE_STATUSES.includes(s.status)) return { error: `Stage ${key} has an invalid status` };
+    if (s.date && isNaN(new Date(s.date))) return { error: `Stage ${key} has an invalid date` };
+    stages[key] = {
+      status: s.status ?? null,
+      date: s.date || null,
+      owner: s.owner == null ? null : String(s.owner).slice(0, 200),
+      notes: s.notes == null ? null : String(s.notes).slice(0, 5000),
+    };
+  }
+  return { stages };
+}
 
 export const STANDARD_ACTIVITIES = [
   // 1. Market & Go-Live Dates
@@ -134,6 +158,16 @@ router.put('/:id', async (req, res, next) => {
         else if (k === 'goLiveDateOverall' || k === 'signOffDate') data[k] = req.body[k] ? new Date(req.body[k]) : null;
         else data[k] = req.body[k];
       }
+    }
+    if (req.body.stages !== undefined) {
+      const { stages, error } = cleanStages(req.body.stages);
+      if (error) return res.status(400).json({ error });
+      data.stages = stages;
+    }
+    if (req.body.dbReview !== undefined) {
+      const { review, error } = cleanDbReview(req.body.dbReview);
+      if (error) return res.status(400).json({ error });
+      data.dbReview = review;
     }
 
     const epic = await prisma.npdEpic.update({

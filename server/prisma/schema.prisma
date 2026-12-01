@@ -273,6 +273,10 @@ model NpdEpic {
   vbiImportance       String?   @map("vbi_importance")
   vbiResponse         String?   @map("vbi_response") @db.Text
   checkFlag           String?   @map("check_flag")
+  // Epic-level development stage gate and budget reviews, managed independently of the
+  // initiative's own: stages = { concept: { status, date, owner, notes }, ... }, dbReview = { day1, day2, day3, final }
+  stages              Json?     @default("{}")
+  dbReview            Json?     @map("db_review")
 
   activities NpdEpicActivity[]
 

@@ -253,7 +253,8 @@ function isOverdue(stage) {
   return new Date(stage.date) < new Date();
 }
 
-function EditableStageGate({ stages = {}, initiativeId, onStagesChange }) {
+// Used for both the initiative (saveUrl = its PUT endpoint) and each epic; the two are independent
+function EditableStageGate({ stages = {}, saveUrl, onStagesChange, title = 'Development Stage Gate' }) {
   const [activeKey, setActiveKey] = useState(null);
   const [localStages, setLocalStages] = useState(stages);
   const [saving, setSaving] = useState(false);
@@ -268,7 +269,7 @@ function EditableStageGate({ stages = {}, initiativeId, onStagesChange }) {
     setSaving(true);
     setSaveError(false);
     try {
-      const res = await fetch(`/api/products/npd-initiatives/${initiativeId}`, {
+      const res = await fetch(saveUrl, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stages: updated }),
@@ -288,7 +289,7 @@ function EditableStageGate({ stages = {}, initiativeId, onStagesChange }) {
     <div>
       {/* Header row */}
       <div className="flex items-center justify-between mb-4">
-        <div className="text-xs font-semibold text-vf-muted uppercase tracking-wide">Development Stage Gate</div>
+        <div className="text-xs font-semibold text-vf-muted uppercase tracking-wide">{title}</div>
         <div className="flex items-center gap-3 text-xs">
           <span className="text-vf-muted"><span className="font-bold text-green-600">{completeCount}</span> of {STAGE_KEYS.length} complete</span>
           {inProgressCount > 0 && <span className="text-vf-muted"><span className="font-bold text-blue-600">{inProgressCount}</span> in progress</span>}
@@ -591,6 +592,18 @@ function EpicDetail({ epic: initialEpic, onBack, onDeleted }) {
     }
   };
 
+  const updateDbReview = async (dbReview) => {
+    const previous = epic.dbReview;
+    setError(null);
+    setEpic((e) => ({ ...e, dbReview }));
+    try {
+      await sendJson(`/api/npd-epics/${epic.id}`, 'PUT', { dbReview });
+    } catch (err) {
+      setEpic((e) => ({ ...e, dbReview: previous }));
+      setError(`Budget review not saved: ${err.message}`);
+    }
+  };
+
   const deleteEpic = async () => {
     if (!confirmDelete) { setConfirmDelete(true); return; }
     try {
@@ -735,7 +748,7 @@ function EpicDetail({ epic: initialEpic, onBack, onDeleted }) {
         <div className="px-6 py-3 border-b border-vf-border bg-vf-surface flex items-center gap-4">
           <div className="flex-1">
             <div className="flex items-center justify-between mb-1">
-              <span className="text-xs font-semibold text-vf-muted uppercase tracking-wide">Completion Progress</span>
+              <span className="text-xs font-semibold text-vf-muted uppercase tracking-wide">Launch Readiness Progress</span>
               <span className="text-sm font-bold text-vf-dark font-mono">{progress}%</span>
             </div>
             <ProgressBar pct={progress} />
@@ -865,6 +878,19 @@ function EpicDetail({ epic: initialEpic, onBack, onDeleted }) {
           </div>
         </div>
       )}
+
+      {/* ─── Epic stage gate + budget reviews (independent of the initiative's) ─── */}
+      <div className="bg-white border border-vf-border rounded-xl px-6 py-5 space-y-5">
+        <EditableStageGate
+          title="Epic Development Stage Gate"
+          stages={epic.stages || {}}
+          saveUrl={`/api/npd-epics/${epic.id}`}
+          onStagesChange={(stages) => setEpic((e) => ({ ...e, stages }))}
+        />
+        <div className="border-t border-vf-border pt-4">
+          <DbReviewControl review={epic.dbReview} onChange={updateDbReview} />
+        </div>
+      </div>
 
       {/* ─── Checklist ─── */}
       <div className="bg-white border border-vf-border rounded-xl overflow-hidden">
@@ -1450,7 +1476,7 @@ function InitiativeDetail({ item, onBack, onSave, onEdit, onEpicsChanged }) {
       <div className="bg-white border-x border-vf-border px-6 py-5 -mt-4">
         <EditableStageGate
           stages={currentStages}
-          initiativeId={item.id}
+          saveUrl={`/api/products/npd-initiatives/${item.id}`}
           onStagesChange={setCurrentStages}
         />
       </div>
@@ -1637,6 +1663,15 @@ function EpicCard({ epic, index, onClick }) {
         <div className="px-4 w-[150px]">
           <div className="text-[0.625rem] font-semibold text-vf-muted uppercase tracking-wide mb-1">Category</div>
           <div className="text-[0.6875rem] font-semibold text-vf-dark leading-snug">{epic.epicCategory || '—'}</div>
+        </div>
+
+        {/* Epic stage gate */}
+        <div className="px-4 text-center">
+          <div className="text-[0.625rem] font-semibold text-vf-muted uppercase tracking-wide mb-1">Stages</div>
+          <div className="text-sm font-bold font-mono text-vf-dark">
+            {STAGE_KEYS.filter((k) => ['complete', 'not-applicable'].includes(epic.stages?.[k]?.status)).length}
+            <span className="text-vf-muted font-normal">/{STAGE_KEYS.length}</span>
+          </div>
         </div>
 
         {/* Budget draw */}
