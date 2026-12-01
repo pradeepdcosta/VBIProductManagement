@@ -484,11 +484,11 @@ function AddEpicModal({ initiative, onClose, onCreated }) {
 
           <div className="grid grid-cols-2 gap-4">
             <div className="flex flex-col gap-1">
-              <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide">CAPEX Draw (€M)</label>
+              <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide">Approved CapEx (€M)</label>
               <input type="number" step="0.1" className="border border-vf-border rounded-md px-3 py-1.5 text-sm focus:outline-none focus:border-vf-red" value={form.capex} onChange={(e) => set('capex', e.target.value)} placeholder="0.0" />
             </div>
             <div className="flex flex-col gap-1">
-              <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide">OPEX Draw (€M)</label>
+              <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide">Approved OpEx (€M)</label>
               <input type="number" step="0.1" className="border border-vf-border rounded-md px-3 py-1.5 text-sm focus:outline-none focus:border-vf-red" value={form.opex} onChange={(e) => set('opex', e.target.value)} placeholder="0.0" />
             </div>
           </div>
@@ -623,6 +623,7 @@ function EpicDetail({ epic: initialEpic, onBack, onDeleted }) {
       description: epic.description || '',
       capex: epic.capex != null ? String(epic.capex) : '',
       opex:  epic.opex  != null ? String(epic.opex)  : '',
+      approvedOn: epic.approvedOn ? epic.approvedOn.split('T')[0] : '',
       marketsAgreed: epic.marketsAgreed || '',
       goLiveDateOverall: epic.goLiveDateOverall ? epic.goLiveDateOverall.split('T')[0] : '',
       goLiveDatePerMarket: epic.goLiveDatePerMarket || '',
@@ -784,12 +785,16 @@ function EpicDetail({ epic: initialEpic, onBack, onDeleted }) {
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="flex flex-col gap-1">
-                <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide">CAPEX Draw (€M)</label>
+                <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide">Approved CapEx (€M)</label>
                 <input type="number" step="0.1" className="border border-vf-border rounded-md px-3 py-1.5 text-sm focus:outline-none focus:border-vf-red" value={headerForm.capex} onChange={(e) => hSet('capex', e.target.value)} />
               </div>
               <div className="flex flex-col gap-1">
-                <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide">OPEX Draw (€M)</label>
+                <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide">Approved OpEx (€M)</label>
                 <input type="number" step="0.1" className="border border-vf-border rounded-md px-3 py-1.5 text-sm focus:outline-none focus:border-vf-red" value={headerForm.opex} onChange={(e) => hSet('opex', e.target.value)} />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide">Budget Approved On</label>
+                <input type="date" className="border border-vf-border rounded-md px-3 py-1.5 text-sm focus:outline-none focus:border-vf-red" value={headerForm.approvedOn} onChange={(e) => hSet('approvedOn', e.target.value)} />
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide">Markets Agreed</label>
@@ -839,9 +844,10 @@ function EpicDetail({ epic: initialEpic, onBack, onDeleted }) {
             {epic.description && (
               <div className="col-span-3 text-sm text-vf-dark leading-relaxed border-b border-vf-border pb-3 mb-1 whitespace-pre-line">{epic.description}</div>
             )}
-            <InfoField label="CAPEX Draw" value={fmt(epic.capex)} />
-            <InfoField label="OPEX Draw"  value={fmt(epic.opex)} />
-            <InfoField label="Total Draw"  value={epic.capex == null && epic.opex == null ? null : fmt((epic.capex || 0) + (epic.opex || 0))} highlight />
+            <InfoField label="Approved CapEx" value={fmt(epic.capex)} />
+            <InfoField label="Approved OpEx"  value={fmt(epic.opex)} />
+            <InfoField label="Total Approved"  value={epic.capex == null && epic.opex == null ? null : fmt((epic.capex || 0) + (epic.opex || 0))} highlight />
+            <InfoField label="Budget Approved On" value={epic.approvedOn ? fmtDate(epic.approvedOn) : null} />
             <InfoField label="Markets Agreed" value={epic.marketsAgreed} />
             <InfoField label="Planned Go-Live" value={fmtDate(epic.goLiveDateOverall)} />
             {epic.goLiveDatePerMarket && <InfoField label="Per-Market Dates" value={epic.goLiveDatePerMarket} />}
@@ -1220,10 +1226,10 @@ function InitiativeFormModal({ item, years, portfolios, defaultFy, onClose, onSa
             )}
 
             <div className="grid grid-cols-2 gap-3">
-              {field('CapEx (€M)', false,
+              {field('Budget CapEx (€M)', false,
                 <input type="number" step="0.1" min="0" className={inputCls} value={form.capex} onChange={(e) => set('capex', e.target.value)} placeholder="0.0" />
               )}
-              {field('OpEx (€M)', false,
+              {field('Budget OpEx (€M)', false,
                 <input type="number" step="0.1" min="0" className={inputCls} value={form.opex} onChange={(e) => set('opex', e.target.value)} placeholder="0.0" />
               )}
             </div>
@@ -1344,7 +1350,7 @@ function PipelineCard({ item, onClick, onSave, onEdit }) {
       )}
       {(item.capex != null || item.opex != null) && (
         <div className="text-[0.625rem] text-vf-muted mt-1 font-mono">
-          CapEx {fmt(item.capex)} · OpEx {fmt(item.opex)}
+          Budget: CapEx {fmt(item.capex)} · OpEx {fmt(item.opex)}
         </div>
       )}
     </div>
@@ -1352,6 +1358,67 @@ function PipelineCard({ item, onClick, onSave, onEdit }) {
 }
 
 // ─── Initiative Detail ────────────────────────────────────────────────────────
+
+// ─── Initiative budget vs epic approvals ──────────────────────────────────────
+// The initiative's capex / opex are its budget; each epic's capex / opex are its
+// approved budget. Shows how much of the budget has been approved to epics so far.
+
+function BudgetRow({ label, budget, approved, strong }) {
+  const hasBudget = budget != null && budget > 0;
+  const pct = hasBudget ? Math.round((approved / budget) * 100) : null;
+  const over = hasBudget && approved > budget + 1e-9;
+  const remaining = budget != null ? budget - approved : null;
+  return (
+    <div className={strong ? 'pt-3 border-t border-vf-border' : ''}>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className={`text-xs ${strong ? 'font-bold text-vf-dark' : 'font-semibold text-vf-muted'}`}>{label}</span>
+        <span className="text-[0.6875rem] font-mono text-vf-muted">
+          <span className={`font-bold ${over ? 'text-red-600' : 'text-vf-dark'}`}>{fmt(approved)}</span> of {fmt(budget)}
+          {pct != null && <span className={`ml-1 font-semibold ${over ? 'text-red-600' : ''}`}>({pct}%)</span>}
+        </span>
+      </div>
+      <div className="h-2 bg-gray-200 rounded-full overflow-hidden mt-1">
+        <div className={`h-full rounded-full ${over ? 'bg-red-500' : pct >= 90 ? 'bg-amber-500' : 'bg-green-500'}`} style={{ width: `${hasBudget ? Math.min(pct, 100) : 0}%` }} />
+      </div>
+      <div className={`text-[0.625rem] mt-0.5 text-right ${over ? 'text-red-600 font-semibold' : 'text-vf-muted'}`}>
+        {remaining == null ? 'No budget set' : over ? `Over budget by ${fmt(-remaining)}` : `${fmt(remaining)} remaining`}
+      </div>
+    </div>
+  );
+}
+
+function BudgetPanel({ item, epics, loading }) {
+  const approvedCapex = epics.reduce((s, e) => s + (e.capex || 0), 0);
+  const approvedOpex = epics.reduce((s, e) => s + (e.opex || 0), 0);
+  const withApproval = epics.filter((e) => e.capex != null || e.opex != null).length;
+  const noBudget = item.capex == null && item.opex == null;
+  const totalBudget = noBudget ? null : (item.capex || 0) + (item.opex || 0);
+  return (
+    <div>
+      <div className="flex items-baseline justify-between mb-2">
+        <div className="text-xs font-semibold text-vf-muted uppercase tracking-wide">Budget</div>
+        <div className="text-[0.625rem] text-vf-muted">Approved to epics vs initiative budget</div>
+      </div>
+      <div className="bg-vf-surface rounded-lg p-4 space-y-3">
+        {loading ? (
+          <div className="text-xs text-vf-muted">Loading…</div>
+        ) : (
+          <>
+            <BudgetRow label="CapEx" budget={item.capex} approved={approvedCapex} />
+            <BudgetRow label="OpEx" budget={item.opex} approved={approvedOpex} />
+            <BudgetRow label="Total" budget={totalBudget} approved={approvedCapex + approvedOpex} strong />
+          </>
+        )}
+      </div>
+      <div className="text-[0.625rem] text-vf-muted mt-1.5 leading-snug">
+        {epics.length === 0
+          ? 'No epics yet. '
+          : `${withApproval} of ${epics.length} epic${epics.length === 1 ? '' : 's'} with an approved budget. `}
+        {noBudget ? 'Set the initiative budget with Edit; approve epic budgets on each epic.' : 'Approve epic budgets on each epic.'}
+      </div>
+    </div>
+  );
+}
 
 function InitiativeDetail({ item, onBack, onSave, onEdit, onEpicsChanged }) {
   const [epics, setEpics] = useState([]);
@@ -1508,21 +1575,7 @@ function InitiativeDetail({ item, onBack, onSave, onEdit, onEpicsChanged }) {
             )}
           </div>
           <div>
-            <div className="text-xs font-semibold text-vf-muted uppercase tracking-wide mb-2">Investment</div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="bg-vf-surface rounded-lg p-4 text-center">
-                <div className="text-xs text-vf-muted font-medium mb-1">CapEx</div>
-                <div className="text-2xl font-bold text-vf-dark font-mono">{fmt(item.capex)}</div>
-              </div>
-              <div className="bg-vf-surface rounded-lg p-4 text-center">
-                <div className="text-xs text-vf-muted font-medium mb-1">OpEx</div>
-                <div className="text-2xl font-bold text-vf-dark font-mono">{fmt(item.opex)}</div>
-              </div>
-            </div>
-            <div className="bg-vf-surface rounded-lg p-3 mt-3 text-center">
-              <div className="text-xs text-vf-muted font-medium mb-1">Total Investment</div>
-              <div className="text-xl font-bold text-vf-red font-mono">{item.capex == null && item.opex == null ? '—' : fmt((item.capex || 0) + (item.opex || 0))}</div>
-            </div>
+            <BudgetPanel item={item} epics={epics} loading={loadingEpics} />
           </div>
           <div>
             <div className="text-xs font-semibold text-vf-muted uppercase tracking-wide mb-2">
@@ -1676,7 +1729,7 @@ function EpicCard({ epic, index, onClick }) {
 
         {/* Budget draw */}
         <div className="px-4 text-right">
-          <div className="text-[0.625rem] font-semibold text-vf-muted uppercase tracking-wide mb-1">Budget Draw</div>
+          <div className="text-[0.625rem] font-semibold text-vf-muted uppercase tracking-wide mb-1">Approved Budget</div>
           <div className="text-lg font-bold text-vf-dark font-mono leading-none">
             {totalDraw > 0 ? fmt(totalDraw) : '—'}
           </div>

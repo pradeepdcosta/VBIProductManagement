@@ -147,15 +147,23 @@ router.put('/:id', async (req, res, next) => {
       'productCanvas', 'epicName', 'epicType', 'description',
       'capex', 'opex', 'marketsAgreed', 'goLiveDateOverall',
       'goLiveDatePerMarket', 'riskLevel',
-      'signOffComplete', 'signOffBy', 'signOffDate', 'signOffNotes',
+      'signOffComplete', 'signOffBy', 'signOffDate', 'signOffNotes', 'approvedOn',
       'epicCategory', 'vbiTargetPortfolio', 'groupAccountability',
       'vbiAccountability', 'vbiImportance', 'vbiResponse',
     ];
     const data = {};
     for (const k of allowed) {
       if (req.body[k] !== undefined) {
-        if (k === 'capex' || k === 'opex') data[k] = req.body[k] != null ? parseFloat(req.body[k]) : null;
-        else if (k === 'goLiveDateOverall' || k === 'signOffDate') data[k] = req.body[k] ? new Date(req.body[k]) : null;
+        if (k === 'capex' || k === 'opex') {
+          // The epic's approved budget (€M)
+          const n = req.body[k] == null || req.body[k] === '' ? null : parseFloat(req.body[k]);
+          if (n != null && (!Number.isFinite(n) || n < 0)) return res.status(400).json({ error: `Approved ${k === 'capex' ? 'CapEx' : 'OpEx'} must be a positive number` });
+          data[k] = n;
+        }
+        else if ((k === 'goLiveDateOverall' || k === 'signOffDate' || k === 'approvedOn') && req.body[k] && isNaN(new Date(req.body[k]))) {
+          return res.status(400).json({ error: `${k} is not a valid date` });
+        }
+        else if (k === 'goLiveDateOverall' || k === 'signOffDate' || k === 'approvedOn') data[k] = req.body[k] ? new Date(req.body[k]) : null;
         else data[k] = req.body[k];
       }
     }

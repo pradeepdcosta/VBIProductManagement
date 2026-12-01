@@ -277,6 +277,9 @@ model NpdEpic {
   // initiative's own: stages = { concept: { status, date, owner, notes }, ... }, dbReview = { day1, day2, day3, final }
   stages              Json?     @default("{}")
   dbReview            Json?     @map("db_review")
+  // capex / opex above are the epic's approved budget; this is when it was approved.
+  // The initiative's own capex / opex are its overall budget.
+  approvedOn          DateTime? @map("approved_on")
 
   activities NpdEpicActivity[]
 
