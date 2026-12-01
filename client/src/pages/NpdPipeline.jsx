@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import useProductStore from '../store/useProductStore.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -259,27 +259,58 @@ function EditableStageGate({ stages = {}, saveUrl, onStagesChange, title = 'Deve
   const [localStages, setLocalStages] = useState(stages);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
+  // Latest stages on screen, the last version the server accepted, and a queue so
+  // saves reach the server in order (an older save can never overwrite a newer one)
+  const latestRef = useRef(stages);
+  const savedRef = useRef(stages);
+  const queueRef = useRef(Promise.resolve());
+  const queuedRef = useRef(stages); // last version sent (or being sent)
 
   const toggleStage = (key) => setActiveKey((k) => (k === key ? null : key));
 
-  const updateStageField = async (key, field, value) => {
-    const previous = localStages;
-    const updated = { ...localStages, [key]: { ...(localStages[key] || {}), [field]: value } };
+  const applyLocal = (key, field, value) => {
+    const updated = { ...latestRef.current, [key]: { ...(latestRef.current[key] || {}), [field]: value } };
+    latestRef.current = updated;
     setLocalStages(updated);
+    return updated;
+  };
+
+  const pendingRef = useRef(0);
+
+  const save = (snapshot) => {
+    queuedRef.current = snapshot;
+    pendingRef.current += 1;
     setSaving(true);
     setSaveError(false);
-    try {
-      const res = await fetch(saveUrl, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ stages: updated }),
-      });
-      if (!res.ok) throw new Error();
-      onStagesChange?.(updated);
-    } catch {
-      setLocalStages(previous);
-      setSaveError(true);
-    } finally { setSaving(false); }
+    queueRef.current = queueRef.current.then(async () => {
+      try {
+        const res = await fetch(saveUrl, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ stages: snapshot }),
+        });
+        if (!res.ok) throw new Error();
+        savedRef.current = snapshot;
+        onStagesChange?.(snapshot);
+      } catch {
+        // Put back what the server last accepted
+        latestRef.current = savedRef.current;
+        queuedRef.current = savedRef.current;
+        setLocalStages(savedRef.current);
+        setSaveError(true);
+      } finally {
+        pendingRef.current -= 1;
+        if (pendingRef.current === 0) setSaving(false);
+      }
+    });
+  };
+
+  // Status and date save straight away
+  const updateStageField = (key, field, value) => save(applyLocal(key, field, value));
+  // Owner and notes update on screen while typing and save when the field loses focus
+  const typeStageField = (key, field, value) => applyLocal(key, field, value);
+  const commitTyped = () => {
+    if (latestRef.current !== queuedRef.current) save(latestRef.current);
   };
 
   const completeCount = STAGE_KEYS.filter((k) => ['complete', 'not-applicable'].includes(localStages[k]?.status)).length;
@@ -382,7 +413,8 @@ function EditableStageGate({ stages = {}, saveUrl, onStagesChange, title = 'Deve
                   placeholder="Name or team"
                   className="w-full border border-vf-border rounded-md px-2.5 py-1.5 text-sm focus:outline-none focus:border-vf-red bg-white"
                   value={s.owner || ''}
-                  onChange={(e) => updateStageField(activeKey, 'owner', e.target.value)}
+                  onChange={(e) => typeStageField(activeKey, 'owner', e.target.value)}
+                  onBlur={commitTyped}
                 />
               </div>
             </div>
@@ -394,7 +426,8 @@ function EditableStageGate({ stages = {}, saveUrl, onStagesChange, title = 'Deve
                 placeholder="Any blockers, dependencies, or context…"
                 className="w-full border border-vf-border rounded-md px-2.5 py-1.5 text-xs focus:outline-none focus:border-vf-red resize-none bg-white"
                 value={s.notes || ''}
-                onChange={(e) => updateStageField(activeKey, 'notes', e.target.value)}
+                onChange={(e) => typeStageField(activeKey, 'notes', e.target.value)}
+                onBlur={commitTyped}
               />
             </div>
           </div>
@@ -1420,7 +1453,7 @@ function BudgetPanel({ item, epics, loading }) {
   );
 }
 
-function InitiativeDetail({ item, onBack, onSave, onEdit, onEpicsChanged }) {
+function InitiativeDetail({ item, onBack, onSave, onEdit, onEpicsChanged, onStagesSaved }) {
   const [epics, setEpics] = useState([]);
   const [loadingEpics, setLoadingEpics] = useState(true);
   const [showAddEpic, setShowAddEpic] = useState(false);
@@ -1433,7 +1466,6 @@ function InitiativeDetail({ item, onBack, onSave, onEdit, onEpicsChanged }) {
   const visibleEpics = epics.filter((e) =>
     (!epicFilter.importance || e.vbiImportance === epicFilter.importance) &&
     (!epicFilter.category || e.epicCategory === epicFilter.category));
-  const [currentStages, setCurrentStages] = useState(item.stages || {});
   const [showStatusPicker, setShowStatusPicker] = useState(false);
   const currentStatus = item.status || 'Not Started';
 
@@ -1542,9 +1574,10 @@ function InitiativeDetail({ item, onBack, onSave, onEdit, onEpicsChanged }) {
       {/* Stage Gate */}
       <div className="bg-white border-x border-vf-border px-6 py-5 -mt-4">
         <EditableStageGate
-          stages={currentStages}
+          stages={item.stages || {}}
           saveUrl={`/api/products/npd-initiatives/${item.id}`}
-          onStagesChange={setCurrentStages}
+          // Keep the pipeline's copy in step, so reopening the initiative shows the saved stages
+          onStagesChange={(stages) => onStagesSaved?.(item.id, stages)}
         />
       </div>
 
@@ -1772,7 +1805,7 @@ export default function NpdPipeline() {
   const filters = useProductStore((s) => s.filters);
   const [data, setData] = useState({ initiatives: [], summary: { total: 0, statusCounts: {}, categoryCounts: {}, portfolioCounts: {}, quarterCounts: {} } });
   const [loading, setLoading] = useState(true);
-  const [fyFilter, setFyFilter] = useState('FY27');
+  const [fyFilter, setFyFilter] = useState('FY28');
   const [statusFilter, setStatusFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [viewMode, setViewMode] = useState('timeline');
@@ -1943,6 +1976,7 @@ export default function NpdPipeline() {
           onSave={saveInitiative}
           onEdit={(i) => setFormItem(i)}
           onEpicsChanged={adjustEpicCount}
+          onStagesSaved={(id, stages) => patchLocal(id, { stages })}
         />
       </div>
     );
