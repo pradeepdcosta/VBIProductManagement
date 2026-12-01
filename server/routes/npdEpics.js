@@ -187,6 +187,33 @@ router.put('/:id', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// PUT /api/npd-epics/:id/scope { status, reason } — mark an epic out of scope (or back to Active).
+// Out-of-scope epics are kept for traceability; each change is appended to scopeHistory.
+export const SCOPE_STATUSES = ['Active', 'Inactive', 'Deprioritised', 'Deferred', 'Removed from Scope'];
+router.put('/:id/scope', async (req, res, next) => {
+  try {
+    const id = parseInt(req.params.id);
+    const status = req.body.status;
+    const reason = String(req.body.reason || '').trim();
+    if (!SCOPE_STATUSES.includes(status)) return res.status(400).json({ error: `Status must be one of: ${SCOPE_STATUSES.join(', ')}` });
+    if (status !== 'Active' && !reason) return res.status(400).json({ error: 'Give a reason for taking the epic out of scope' });
+    if (reason.length > 2000) return res.status(400).json({ error: 'Reason is too long (2000 characters max)' });
+
+    const current = await prisma.npdEpic.findUnique({ where: { id }, select: { scopeStatus: true, scopeHistory: true } });
+    if (!current) return res.status(404).json({ error: 'Not found' });
+    if (current.scopeStatus === status) return res.status(400).json({ error: `The epic is already ${status}` });
+
+    const history = Array.isArray(current.scopeHistory) ? current.scopeHistory : [];
+    const entry = { status, from: current.scopeStatus, reason: reason || null, by: req.user?.email || null, at: new Date().toISOString() };
+    const epic = await prisma.npdEpic.update({
+      where: { id },
+      data: { scopeStatus: status, scopeHistory: [...history, entry] },
+      include: { activities: { orderBy: { sortOrder: 'asc' } } },
+    });
+    res.json({ ...epic, progress: computeProgress(epic.activities) });
+  } catch (err) { next(err); }
+});
+
 // DELETE /api/npd-epics/:id
 router.delete('/:id', async (req, res, next) => {
   try {

@@ -290,19 +290,21 @@ router.get('/npd-initiatives', async (req, res, next) => {
         where,
         orderBy: [{ fy: 'asc' }, { quarter: 'asc' }, { portfolio: 'asc' }],
       }),
-      prisma.npdEpic.groupBy({ by: ['initiativeId', 'vbiImportance'], _count: { _all: true } }),
+      prisma.npdEpic.groupBy({ by: ['initiativeId', 'vbiImportance', 'scopeStatus'], _count: { _all: true } }),
     ]);
-    // Epic count and the importance levels of each initiative's epics
+    // Epic count and the importance levels of each initiative's active epics
+    // (out-of-scope epics are kept but don't count)
     const epicsById = new Map();
     for (const c of epicCounts) {
-      const e = epicsById.get(c.initiativeId) || { count: 0, levels: [] };
+      const e = epicsById.get(c.initiativeId) || { count: 0, outOfScope: 0, levels: [] };
+      if (c.scopeStatus !== 'Active') { e.outOfScope += c._count._all; epicsById.set(c.initiativeId, e); continue; }
       e.count += c._count._all;
       if (c.vbiImportance) e.levels.push(c.vbiImportance);
       epicsById.set(c.initiativeId, e);
     }
     const initiatives = rows.map((i) => {
       const e = epicsById.get(String(i.id));
-      return { ...i, epicCount: e?.count || 0, npdImportance: e ? npdImportance(e.levels) : null };
+      return { ...i, epicCount: e?.count || 0, outOfScopeEpicCount: e?.outOfScope || 0, npdImportance: e?.count ? npdImportance(e.levels) : null };
     });
 
     // Compute summary stats

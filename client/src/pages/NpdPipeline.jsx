@@ -152,6 +152,23 @@ function DbReviewControl({ review, onChange }) {
   );
 }
 
+// ─── Epic scope (out-of-scope epics are kept, not deleted) ────────────────────
+
+const SCOPE_STATUSES = ['Active', 'Inactive', 'Deprioritised', 'Deferred', 'Removed from Scope'];
+const SCOPE_STYLE = {
+  Active: 'bg-green-100 text-green-800',
+  Inactive: 'bg-gray-200 text-gray-700',
+  Deprioritised: 'bg-amber-100 text-amber-800',
+  Deferred: 'bg-blue-100 text-blue-800',
+  'Removed from Scope': 'bg-red-100 text-red-700',
+};
+const isActiveScope = (e) => !e.scopeStatus || e.scopeStatus === 'Active';
+
+function ScopeBadge({ status }) {
+  if (!status || status === 'Active') return null;
+  return <span className={`text-[0.625rem] font-semibold px-1.5 py-0.5 rounded-full ${SCOPE_STYLE[status] || SCOPE_STYLE.Inactive}`}>{status}</span>;
+}
+
 // ─── Small shared components ──────────────────────────────────────────────────
 
 function StatusBadge({ status }) {
@@ -637,8 +654,29 @@ function EpicDetail({ epic: initialEpic, onBack, onDeleted }) {
     }
   };
 
+  // Scope: take an epic out of scope (kept, with the reason and history) or back to Active
+  const [scopeForm, setScopeForm] = useState(null); // { status, reason } while the panel is open
+  const [savingScope, setSavingScope] = useState(false);
+  const openScope = (status) => { setConfirmDelete(false); setScopeForm({ status: status || (isActiveScope(epic) ? 'Deferred' : 'Active'), reason: '' }); };
+  const saveScope = async () => {
+    if (scopeForm.status !== 'Active' && !scopeForm.reason.trim()) { setError('Give a reason for taking the epic out of scope'); return; }
+    setSavingScope(true);
+    setError(null);
+    try {
+      const updated = await sendJson(`/api/npd-epics/${epic.id}/scope`, 'PUT', scopeForm);
+      setEpic(updated);
+      setScopeForm(null);
+    } catch (err) {
+      setError(`Scope not changed: ${err.message}`);
+    } finally {
+      setSavingScope(false);
+    }
+  };
+  const scopeHistory = Array.isArray(epic.scopeHistory) ? epic.scopeHistory : [];
+  const lastScopeChange = scopeHistory[scopeHistory.length - 1];
+
   const deleteEpic = async () => {
-    if (!confirmDelete) { setConfirmDelete(true); return; }
+    if (!confirmDelete) { setScopeForm(null); setConfirmDelete(true); return; }
     try {
       await sendJson(`/api/npd-epics/${epic.id}`, 'DELETE');
       onDeleted?.();
@@ -746,6 +784,7 @@ function EpicDetail({ epic: initialEpic, onBack, onDeleted }) {
               )}
               <RiskBadge level={epic.riskLevel} />
               <ImportanceBadge level={epic.vbiImportance} />
+              <ScopeBadge status={epic.scopeStatus} />
             </div>
             <h3 className="text-lg font-bold">{epic.epicName}</h3>
             {epic.productCanvas && (
@@ -768,15 +807,94 @@ function EpicDetail({ epic: initialEpic, onBack, onDeleted }) {
             <button onClick={startEditHeader} className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs rounded font-medium transition-all">
               Edit
             </button>
+            <button onClick={() => openScope()} className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs rounded font-medium transition-all">
+              {isActiveScope(epic) ? 'Mark out of scope' : 'Change scope'}
+            </button>
             <button
-              onClick={deleteEpic}
-              onBlur={() => setConfirmDelete(false)}
-              className={`px-3 py-1.5 text-xs rounded font-medium transition-all ${confirmDelete ? 'bg-red-600 text-white hover:bg-red-700' : 'bg-white/10 text-white hover:bg-white/20'}`}
+              onClick={() => { setScopeForm(null); setConfirmDelete(true); }}
+              className="px-3 py-1.5 text-xs rounded font-medium transition-all bg-white/10 text-white hover:bg-white/20"
             >
-              {confirmDelete ? 'Confirm delete' : 'Delete'}
+              Delete
             </button>
           </div>
         </div>
+
+        {/* Delete confirmation — steers people to marking the epic out of scope instead */}
+        {confirmDelete && (
+          <div className="px-6 py-3 bg-red-50 border-b border-red-200 flex items-center gap-3 flex-wrap">
+            <p className="text-sm text-red-800 flex-1 min-w-[260px]">
+              <span className="font-semibold">Delete this epic permanently?</span> Its stage gate, budget, checklist and history are erased and can't be recovered.
+              Only delete epics added by mistake. To keep the history, mark it out of scope instead.
+            </p>
+            <button onClick={() => openScope('Removed from Scope')} className="px-3 py-1.5 text-xs font-semibold rounded-md bg-white border border-vf-border text-vf-dark hover:border-gray-400">
+              Mark out of scope instead
+            </button>
+            <button onClick={deleteEpic} className="px-3 py-1.5 text-xs font-semibold rounded-md bg-red-600 text-white hover:bg-red-700">
+              Delete permanently
+            </button>
+            <button onClick={() => setConfirmDelete(false)} className="text-xs text-vf-muted hover:text-vf-dark px-1">Cancel</button>
+          </div>
+        )}
+
+        {/* Change scope */}
+        {scopeForm && (
+          <div className="px-6 py-4 bg-amber-50 border-b border-amber-200 space-y-3">
+            <div className="text-sm font-semibold text-vf-dark">{isActiveScope(epic) ? 'Mark this epic out of scope' : 'Change scope'}</div>
+            <p className="text-[0.6875rem] text-vf-muted -mt-2">
+              The epic and everything on it are kept. Out-of-scope epics are hidden from the epic list by default and don't count towards the initiative's budget or totals.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {SCOPE_STATUSES.filter((s) => s !== epic.scopeStatus && (s !== 'Active' || !isActiveScope(epic))).map((s) => (
+                <button
+                  key={s}
+                  onClick={() => setScopeForm((f) => ({ ...f, status: s }))}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${scopeForm.status === s ? `${SCOPE_STYLE[s]} border-current` : 'bg-white text-vf-muted border-vf-border hover:border-gray-400'}`}
+                >
+                  {s === 'Active' ? 'Back to Active' : s}
+                </button>
+              ))}
+            </div>
+            <textarea
+              rows={2}
+              value={scopeForm.reason}
+              onChange={(e) => setScopeForm((f) => ({ ...f, reason: e.target.value }))}
+              placeholder={scopeForm.status === 'Active' ? 'Reason (optional)' : 'Reason (required), e.g. decided at DB Day 2 to defer to FY29'}
+              className="w-full border border-vf-border rounded-md px-2.5 py-1.5 text-sm focus:outline-none focus:border-vf-red resize-none bg-white"
+            />
+            <div className="flex items-center gap-2">
+              <button onClick={saveScope} disabled={savingScope} className="px-4 py-1.5 text-xs font-semibold rounded-md bg-vf-red text-white hover:bg-vf-red-hover disabled:opacity-50">
+                {savingScope ? 'Saving…' : scopeForm.status === 'Active' ? 'Make Active' : `Mark as ${scopeForm.status}`}
+              </button>
+              <button onClick={() => setScopeForm(null)} className="text-xs text-vf-muted hover:text-vf-dark px-2">Cancel</button>
+            </div>
+          </div>
+        )}
+
+        {/* Out-of-scope notice + scope history */}
+        {(!isActiveScope(epic) || scopeHistory.length > 0) && !scopeForm && (
+          <div className={`px-6 py-3 border-b ${isActiveScope(epic) ? 'bg-vf-surface border-vf-border' : 'bg-gray-100 border-gray-300'}`}>
+            {!isActiveScope(epic) && lastScopeChange && (
+              <div className="flex items-center gap-2 flex-wrap text-sm">
+                <ScopeBadge status={epic.scopeStatus} />
+                <span className="text-vf-dark">{lastScopeChange.reason}</span>
+                <span className="text-[0.6875rem] text-vf-muted">— {lastScopeChange.by || 'unknown'}, {fmtDate(lastScopeChange.at)}</span>
+              </div>
+            )}
+            {scopeHistory.length > 0 && (
+              <details className="mt-1">
+                <summary className="text-[0.6875rem] text-vf-muted cursor-pointer hover:text-vf-dark">Scope history ({scopeHistory.length})</summary>
+                <ul className="mt-2 space-y-1">
+                  {[...scopeHistory].reverse().map((h, i) => (
+                    <li key={i} className="text-[0.6875rem] text-vf-dark">
+                      <span className="font-mono text-vf-muted">{fmtDate(h.at)}</span> · {h.from || 'Active'} → <span className="font-semibold">{h.status}</span>
+                      {h.reason && <> · {h.reason}</>} <span className="text-vf-muted">({h.by || 'unknown'})</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        )}
 
         {/* Progress bar row */}
         <div className="px-6 py-3 border-b border-vf-border bg-vf-surface flex items-center gap-4">
@@ -1420,7 +1538,8 @@ function BudgetRow({ label, budget, approved, strong }) {
   );
 }
 
-function BudgetPanel({ item, epics, loading }) {
+function BudgetPanel({ item, epics, outOfScopeEpics = [], loading }) {
+  const outOfScopeApproved = outOfScopeEpics.reduce((s, e) => s + (e.capex || 0) + (e.opex || 0), 0);
   const approvedCapex = epics.reduce((s, e) => s + (e.capex || 0), 0);
   const approvedOpex = epics.reduce((s, e) => s + (e.opex || 0), 0);
   const withApproval = epics.filter((e) => e.capex != null || e.opex != null).length;
@@ -1448,6 +1567,9 @@ function BudgetPanel({ item, epics, loading }) {
           ? 'No epics yet. '
           : `${withApproval} of ${epics.length} epic${epics.length === 1 ? '' : 's'} with an approved budget. `}
         {noBudget ? 'Set the initiative budget with Edit; approve epic budgets on each epic.' : 'Approve epic budgets on each epic.'}
+        {outOfScopeEpics.length > 0 && (
+          <> Excludes {outOfScopeEpics.length} out-of-scope epic{outOfScopeEpics.length === 1 ? '' : 's'}{outOfScopeApproved > 0 ? ` (${fmt(outOfScopeApproved)} approved on them)` : ''}.</>
+        )}
       </div>
     </div>
   );
@@ -1460,10 +1582,15 @@ function InitiativeDetail({ item, onBack, onSave, onEdit, onEpicsChanged, onStag
   const [selectedEpic, setSelectedEpic] = useState(null);
   const [epicError, setEpicError] = useState(null);
   const [epicFilter, setEpicFilter] = useState({ importance: '', category: '' });
+  const [showOutOfScope, setShowOutOfScope] = useState(false);
   const IMPORTANCE_ORDER = ['High', 'Mid', 'Low', 'Unrated', 'No response'];
   const epicImportanceLevels = IMPORTANCE_ORDER.filter((l) => epics.some((e) => e.vbiImportance === l));
   const epicCategories = [...new Set(epics.map((e) => e.epicCategory).filter(Boolean))].sort();
+  // Out-of-scope epics are kept but hidden unless asked for, and never count in totals
+  const activeEpics = epics.filter(isActiveScope);
+  const outOfScopeEpics = epics.filter((e) => !isActiveScope(e));
   const visibleEpics = epics.filter((e) =>
+    (showOutOfScope || isActiveScope(e)) &&
     (!epicFilter.importance || e.vbiImportance === epicFilter.importance) &&
     (!epicFilter.category || e.epicCategory === epicFilter.category));
   const [showStatusPicker, setShowStatusPicker] = useState(false);
@@ -1487,6 +1614,13 @@ function InitiativeDetail({ item, onBack, onSave, onEdit, onEpicsChanged, onStag
   }, [item.id]);
 
   useEffect(() => { fetchEpics(); }, [fetchEpics]);
+
+  // Keep the pipeline card's epic count (active epics only) in step after scope changes
+  useEffect(() => {
+    if (loadingEpics) return;
+    const active = epics.filter(isActiveScope).length;
+    if (active !== (item.epicCount || 0)) onEpicsChanged?.(item.id, active - (item.epicCount || 0));
+  }, [epics, loadingEpics]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openEpic = async (epicSummary) => {
     setEpicError(null);
@@ -1608,7 +1742,7 @@ function InitiativeDetail({ item, onBack, onSave, onEdit, onEpicsChanged, onStag
             )}
           </div>
           <div>
-            <BudgetPanel item={item} epics={epics} loading={loadingEpics} />
+            <BudgetPanel item={item} epics={activeEpics} outOfScopeEpics={outOfScopeEpics} loading={loadingEpics} />
           </div>
           <div>
             <div className="text-xs font-semibold text-vf-muted uppercase tracking-wide mb-2">
@@ -1667,13 +1801,28 @@ function InitiativeDetail({ item, onBack, onSave, onEdit, onEpicsChanged, onStag
               {(epicFilter.importance || epicFilter.category) && (
                 <button onClick={() => setEpicFilter({ importance: '', category: '' })} className="text-xs text-vf-red hover:underline">Clear</button>
               )}
-              <span className="text-[0.6875rem] text-vf-muted ml-auto">Showing {visibleEpics.length} of {epics.length} epics</span>
+              {outOfScopeEpics.length > 0 && (
+                <button
+                  onClick={() => setShowOutOfScope((v) => !v)}
+                  className={`text-xs px-2.5 py-1.5 rounded-md border bg-white ${showOutOfScope ? 'border-vf-red text-vf-red font-semibold' : 'border-vf-border text-vf-muted hover:border-gray-400'}`}
+                >
+                  {showOutOfScope ? 'Hide' : 'Show'} out-of-scope ({outOfScopeEpics.length})
+                </button>
+              )}
+              <span className="text-[0.6875rem] text-vf-muted ml-auto">
+                Showing {visibleEpics.length} of {epics.length} epics
+                {outOfScopeEpics.length > 0 && !showOutOfScope && ` · ${outOfScopeEpics.length} out of scope hidden`}
+              </span>
             </div>
             <div className="divide-y divide-vf-border">
               {visibleEpics.map((epic) => (
                 <EpicCard key={epic.id} epic={epic} index={epics.indexOf(epic) + 1} onClick={() => openEpic(epic)} />
               ))}
-              {visibleEpics.length === 0 && <div className="p-6 text-center text-vf-muted text-sm">No epics match these filters.</div>}
+              {visibleEpics.length === 0 && (
+                <div className="p-6 text-center text-vf-muted text-sm">
+                  {activeEpics.length === 0 && !showOutOfScope ? 'All epics are out of scope. Use "Show out-of-scope" to see them.' : 'No epics match these filters.'}
+                </div>
+              )}
             </div>
           </>
         )}
@@ -1700,7 +1849,7 @@ function EpicCard({ epic, index, onClick }) {
 
   return (
     <div
-      className="px-5 py-4 cursor-pointer hover:bg-gray-50 transition-colors flex items-center gap-4"
+      className={`px-5 py-4 cursor-pointer hover:bg-gray-50 transition-colors flex items-center gap-4 ${isActiveScope(epic) ? '' : 'opacity-60 bg-gray-50'}`}
       onClick={onClick}
     >
       {/* Epic ID (from the NPD file), or its position for epics added in the portal */}
@@ -1715,6 +1864,7 @@ function EpicCard({ epic, index, onClick }) {
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 mb-0.5 flex-wrap">
           <span className="text-sm font-bold text-vf-dark leading-tight">{epic.epicName}</span>
+          <ScopeBadge status={epic.scopeStatus} />
           {epic.signOffComplete && (
             <span className="text-[0.625rem] bg-green-100 text-green-700 font-semibold px-1.5 py-0.5 rounded-full">Signed Off</span>
           )}

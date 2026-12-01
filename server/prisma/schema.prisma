@@ -280,6 +280,10 @@ model NpdEpic {
   // capex / opex above are the epic's approved budget; this is when it was approved.
   // The initiative's own capex / opex are its overall budget.
   approvedOn          DateTime? @map("approved_on")
+  // Out-of-scope epics are kept, not deleted: Active | Inactive | Deprioritised | Deferred | Removed from Scope.
+  // scopeHistory = [{ status, reason, by, at }] — every change, oldest first.
+  scopeStatus         String    @default("Active") @map("scope_status")
+  scopeHistory        Json?     @map("scope_history")
 
   activities NpdEpicActivity[]
 
