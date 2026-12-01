@@ -18,13 +18,12 @@ body {
   background: #F4F3F0;
   color: #1A1A1A;
   font-size: 0.8125rem;
-  height: 100vh;
-  overflow: hidden;
 }
 
+/* No page-wide scroll lock: the portal layout (Layout.jsx) locks its own scrolling, and the
+   public pages (request link, review link, raise-request form) must scroll normally */
 #root {
-  height: 100vh;
-  overflow: hidden;
+  min-height: 100vh;
 }
 
 /* Scrollbar styling */
