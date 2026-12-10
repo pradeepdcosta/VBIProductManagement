@@ -78,9 +78,31 @@ function totals(b) {
   };
 }
 
+// Save a validated breakdown for a product line (line = { family, productLine }) and its totals.
+// Used by the cost sheet and by the cost import.
+export async function saveLineBreakdown(line, fy, breakdown) {
+  const t = totals(breakdown);
+  const columns = {
+    psOpex: t.psOpex, psDep: t.psDep, psTotal: t.psTotal,
+    ppeOpex: t.ppeOpex, ppeDep: t.ppeDep, ppeTotal: t.ppeTotal,
+    totalProductOpex: t.totalProductOpex, totalProductDep: t.totalProductDep, totalProduct: t.totalProduct,
+    commercial: t.commercial, directorate: t.directorate, vsol: t.vsol, networks: t.networks,
+    vbts: 0, enterprise: 0, carrier: 0,
+    grandTotal: t.grandTotal, fteCount: t.fteCount,
+    breakdown,
+  };
+  return prisma.costAllocation.upsert({
+    where: { serviceTower_serviceOffering_fy: { serviceTower: line.family, serviceOffering: line.productLine, fy } },
+    create: { serviceTower: line.family, serviceOffering: line.productLine, fy, ...columns },
+    update: columns,
+  });
+}
+
+export { SECTION_FIELDS, ALLOC_FIELDS, emptyBreakdown, breakdownFromColumns, totals, DEFAULT_FY as DEFAULT_COST_FY };
+
 // Validate a breakdown sent by the cost sheet. Amounts must be numbers;
 // only manual adjustments may be negative.
-function cleanBreakdown(input) {
+export function cleanBreakdown(input) {
   if (!input || typeof input !== 'object') return { error: 'breakdown is required' };
   const b = emptyBreakdown();
   const num = (v, label, allowNegative) => {
@@ -204,22 +226,7 @@ router.put('/line', async (req, res, next) => {
     const { breakdown, error } = cleanBreakdown(req.body.breakdown);
     if (error) return res.status(400).json({ error });
 
-    const t = totals(breakdown);
-    const columns = {
-      psOpex: t.psOpex, psDep: t.psDep, psTotal: t.psTotal,
-      ppeOpex: t.ppeOpex, ppeDep: t.ppeDep, ppeTotal: t.ppeTotal,
-      totalProductOpex: t.totalProductOpex, totalProductDep: t.totalProductDep, totalProduct: t.totalProduct,
-      commercial: t.commercial, directorate: t.directorate, vsol: t.vsol, networks: t.networks,
-      vbts: 0, enterprise: 0, carrier: 0,
-      grandTotal: t.grandTotal, fteCount: t.fteCount,
-      breakdown,
-    };
-    const where = { serviceTower_serviceOffering_fy: { serviceTower: line.family, serviceOffering: line.productLine, fy } };
-    const saved = await prisma.costAllocation.upsert({
-      where,
-      create: { serviceTower: line.family, serviceOffering: line.productLine, fy, ...columns },
-      update: columns,
-    });
+    const saved = await saveLineBreakdown(line, fy, breakdown);
 
     const agg = await prisma.costAction.groupBy({
       by: ['productFamily', 'serviceOffering'],

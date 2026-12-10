@@ -1,357 +1,390 @@
+// Excel imports (Import / Export page). Each import reads exactly the file its export writes
+// (see lib/dataFormats.js), so a file can be exported, edited in Excel and uploaded back.
+//
+// Rules for every import:
+//  - The whole file is checked first; if any row has a problem nothing is saved and the
+//    problems are listed.
+//  - Records are matched exactly (Request ID, Product Offering ID or full product name,
+//    family + product line) — never by partial names — and updated, not duplicated.
+//  - A blank cell means "leave as is", never "erase" (business case sheets are the exception:
+//    a P&L sheet is the whole business case).
+// Product taxonomy and NPD cycles are imported from Admin.
+
 import { Router } from 'express';
 import multer from 'multer';
 import XLSX from 'xlsx';
 import prisma from '../lib/prisma.js';
 import { BIZCASE_ROWS, calculate, cleanValues, valuesFromLines, linesForStorage } from '../lib/bizcase.js';
+import { str, isBlank, sameText, cellNumber, requireSheet, productMatcher, describeRow } from '../lib/sheets.js';
+import {
+  TRADING_SHEET, TRADING_FIGURES, TRADING_REGIONS,
+  COST_SHEET, COST_INPUTS,
+  COVERAGE_SHEET, COUNTRIES, COVERAGE_STATUSES,
+  SLA_SHEET, SLA_FIELDS,
+  REQUEST_SHEET, REQUEST_STATUSES, REQUEST_PRIORITIES,
+} from '../lib/dataFormats.js';
+import { cleanBreakdown, saveLineBreakdown, emptyBreakdown, breakdownFromColumns } from './costs.js';
 
 const router = Router();
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
-});
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
-// POST /api/upload/catalog
-router.post('/catalog', upload.single('file'), async (req, res, next) => {
+const MAX_LISTED = 25;
+const fail = (status, message, problems) => Object.assign(new Error(message), { status, problems });
+
+function needFile(req) {
+  if (!req.file) throw fail(400, 'No file was uploaded');
+  return req.file.buffer;
+}
+
+// Reject the whole file when any row has a problem
+function rejectIfProblems(problems) {
+  if (problems.length === 0) return;
+  const listed = problems.slice(0, MAX_LISTED);
+  const more = problems.length > MAX_LISTED ? ` …and ${problems.length - MAX_LISTED} more` : '';
+  throw fail(400, `Nothing was imported — ${problems.length} row${problems.length === 1 ? ' has a problem' : 's have problems'}: ${listed.join('; ')}${more}`, problems);
+}
+
+const summary = (label, counts) => {
+  const parts = [];
+  if (counts.created) parts.push(`${counts.created} added`);
+  if (counts.updated) parts.push(`${counts.updated} updated`);
+  if (counts.unchanged) parts.push(`${counts.unchanged} unchanged`);
+  if (counts.skipped) parts.push(`${counts.skipped} blank rows skipped`);
+  return { ...counts, imported: (counts.created || 0) + (counts.updated || 0), message: `${label}: ${parts.join(', ') || 'nothing to import'}` };
+};
+
+const sameNumber = (a, b) => (a ?? null) === (b ?? null) || (a != null && b != null && Math.abs(a - b) < 1e-9);
+const pick = (list, value) => list.find((x) => x.toLowerCase() === str(value).toLowerCase());
+
+// Route wrapper: problems found while checking become a 400 with the list
+const handle = (fn) => async (req, res, next) => {
   try {
-    const workbook = XLSX.read(req.file.buffer);
-    const sheet = workbook.Sheets[workbook.SheetNames[0]];
-    const rawRows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
-
-    // Skip row 0 (pivot header) and row 1 (column headers), start from row 2
-    const dataRows = rawRows.slice(2);
-
-    // Forward-fill blank cells in cols A, B, C
-    let lastCat = '', lastFam = '', lastLine = '';
-    const products = [];
-
-    for (const row of dataRows) {
-      const cat = row[0] || lastCat;
-      const fam = row[1] || lastFam;
-      const line = row[2] || lastLine;
-      const name = row[3];
-
-      if (cat) lastCat = cat;
-      if (fam) lastFam = fam;
-      if (line) lastLine = line;
-
-      if (!name || name === 'Grand Total') continue;
-
-      products.push({
-        category: String(cat).trim(),
-        family: String(fam).trim(),
-        productLine: String(line).trim(),
-        name: String(name).trim(),
-      });
-    }
-
-    // Upsert each product
-    let imported = 0;
-    for (const p of products) {
-      await prisma.product.upsert({
-        where: {
-          id: (await prisma.product.findFirst({
-            where: { name: p.name, category: p.category, family: p.family },
-            select: { id: true },
-          }))?.id || 0,
-        },
-        create: p,
-        update: p,
-      });
-      imported++;
-    }
-
-    res.json({ imported, message: `Successfully imported ${imported} products` });
+    res.json(await fn(req));
   } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message, problems: err.problems });
     next(err);
   }
-});
+};
 
-// POST /api/upload/trading
-router.post('/trading', upload.single('file'), async (req, res, next) => {
-  try {
-    const workbook = XLSX.read(req.file.buffer);
-    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
-    let imported = 0;
+// ─── Trading ──────────────────────────────────────────────────────────────────
+// One row per product × region × FY; matched exactly, updated in place (no duplicates).
+router.post('/trading', upload.single('file'), handle(async (req) => {
+  const { rows } = requireSheet(needFile(req), ['Product Name', 'Region', 'FY'], TRADING_SHEET);
+  const match = await productMatcher();
+  const problems = [];
+  const changes = new Map(); // key product|region|fy → { productId, region, fy, values }
+  let skipped = 0;
 
-    for (const row of rows) {
-      const product = await prisma.product.findFirst({
-        where: { name: { contains: row['Product Name'], mode: 'insensitive' } },
-      });
-      if (!product) continue;
-
-      await prisma.tradingData.create({
-        data: {
-          productId: product.id,
-          region: row['Region'] || '',
-          fy: row['FY'] || '',
-          actualEur: parseFloat(row['Revenue YTD (€M)'] || row['Actual (€M)'] || 0),
-          targetEur: parseFloat(row['Revenue Target (€M)'] || row['Target (€M)'] || 0),
-          pyActualEur: row['PY Actual (€M)'] ? parseFloat(row['PY Actual (€M)']) : null,
-          aovWonYtd: row['AOV Won YTD (€M)'] ? parseFloat(row['AOV Won YTD (€M)']) : null,
-          aovTarget: row['AOV Target (€M)'] ? parseFloat(row['AOV Target (€M)']) : null,
-          aovPipelineOpen: row['AOV Pipeline Open (€M)'] ? parseFloat(row['AOV Pipeline Open (€M)']) : null,
-          aovPipelineOpenedYtd: row['AOV Pipeline Opened YTD (€M)'] ? parseFloat(row['AOV Pipeline Opened YTD (€M)']) : null,
-        },
-      });
-      imported++;
+  for (const row of rows) {
+    const values = {};
+    for (const f of TRADING_FIGURES) {
+      const n = cellNumber(row[f.header]);
+      if (Number.isNaN(n)) problems.push(`${describeRow(row)}: "${f.header}" must be a number`);
+      else if (n !== undefined) values[f.field] = n;
     }
-
-    res.json({ imported, message: `Imported ${imported} trading records` });
-  } catch (err) {
-    next(err);
+    if (Object.keys(values).length === 0) { skipped++; continue; } // a blank row of the export
+    const product = match(row);
+    if (!product) { problems.push(`${describeRow(row)}: product not found in the portal`); continue; }
+    const region = pick(TRADING_REGIONS, row.Region);
+    if (!region) { problems.push(`${describeRow(row)}: Region must be one of ${TRADING_REGIONS.join(', ')}`); continue; }
+    const fy = str(row.FY).toUpperCase();
+    if (!/^FY\d{2}$/.test(fy)) { problems.push(`${describeRow(row)}: FY must look like FY28`); continue; }
+    const key = `${product.id}|${region}|${fy}`;
+    if (changes.has(key)) { problems.push(`${describeRow(row)}: ${product.name} / ${region} / ${fy} appears more than once in the file`); continue; }
+    changes.set(key, { productId: product.id, region, fy, values });
   }
-});
+  rejectIfProblems(problems);
 
-// POST /api/upload/costs
-router.post('/costs', upload.single('file'), async (req, res, next) => {
-  try {
-    const workbook = XLSX.read(req.file.buffer);
-    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
-    let imported = 0;
-
-    for (const row of rows) {
-      const product = await prisma.product.findFirst({
-        where: { name: { contains: row['Product Name'], mode: 'insensitive' } },
-      });
-      if (!product) continue;
-
-      await prisma.productCost.create({
-        data: {
-          productId: product.id,
-          component: row['Component'] || row['Cost Component'] || '',
-          amountEur: parseFloat(row['Amount (€M)'] || row['Amount'] || 0),
-          fy: row['FY'] || 'FY26',
-        },
-      });
-      imported++;
-    }
-
-    res.json({ imported, message: `Imported ${imported} cost records` });
-  } catch (err) {
-    next(err);
-  }
-});
-
-// POST /api/upload/npd
-router.post('/npd', upload.single('file'), async (req, res, next) => {
-  try {
-    const workbook = XLSX.read(req.file.buffer);
-    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
-    let imported = 0;
-
-    for (const row of rows) {
-      const product = await prisma.product.findFirst({
-        where: { name: { contains: row['Product Name'], mode: 'insensitive' } },
-      });
-      if (!product) continue;
-
-      await prisma.npdStage.upsert({
-        where: { productId: product.id },
-        create: {
-          productId: product.id,
-          concept: parseInt(row['Concept'] || 0),
-          bizCase: parseInt(row['Business Case'] || 0),
-          design: parseInt(row['Design'] || 0),
-          gtm: parseInt(row['GTM'] || 0),
-          salesEnable: parseInt(row['Sales Enablement'] || 0),
-          distribution: parseInt(row['Distribution'] || 0),
-          slaDefinition: parseInt(row['SLA Definition'] || 0),
-          launch: parseInt(row['Launch'] || 0),
-          owner: row['Owner'] || null,
-          targetLaunch: row['Target Launch'] ? new Date(row['Target Launch']) : null,
-        },
-        update: {
-          concept: parseInt(row['Concept'] || 0),
-          bizCase: parseInt(row['Business Case'] || 0),
-          design: parseInt(row['Design'] || 0),
-          gtm: parseInt(row['GTM'] || 0),
-          salesEnable: parseInt(row['Sales Enablement'] || 0),
-          distribution: parseInt(row['Distribution'] || 0),
-          slaDefinition: parseInt(row['SLA Definition'] || 0),
-          launch: parseInt(row['Launch'] || 0),
-          owner: row['Owner'] || null,
-          targetLaunch: row['Target Launch'] ? new Date(row['Target Launch']) : null,
-        },
-      });
-      imported++;
-    }
-
-    res.json({ imported, message: `Imported ${imported} NPD records` });
-  } catch (err) {
-    next(err);
-  }
-});
-
-// POST /api/upload/coverage
-router.post('/coverage', upload.single('file'), async (req, res, next) => {
-  try {
-    const workbook = XLSX.read(req.file.buffer);
-    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
-    let imported = 0;
-
-    for (const row of rows) {
-      const product = await prisma.product.findFirst({
-        where: { name: { contains: row['Product Name'] || row['Product'], mode: 'insensitive' } },
-      });
-      if (!product) continue;
-
-      const countries = ['UK', 'DE', 'IT', 'ES', 'NL', 'PT', 'US', 'ZA', 'IN', 'AU', 'JP', 'SG', 'AE', 'NG'];
-      for (const cc of countries) {
-        if (row[cc] !== undefined) {
-          await prisma.countryCoverage.upsert({
-            where: { productId_countryCode: { productId: product.id, countryCode: cc } },
-            create: { productId: product.id, countryCode: cc, status: String(row[cc]).toLowerCase() },
-            update: { status: String(row[cc]).toLowerCase() },
-          });
-          imported++;
-        }
+  const counts = { created: 0, updated: 0, unchanged: 0, skipped };
+  await prisma.$transaction(async (tx) => {
+    for (const { productId, region, fy, values } of changes.values()) {
+      const existing = await tx.tradingData.findMany({ where: { productId, region, fy } });
+      if (existing.length === 0) {
+        await tx.tradingData.create({ data: { productId, region, fy, actualEur: 0, targetEur: 0, ...values } });
+        counts.created++;
+      } else if (existing.every((e) => Object.entries(values).every(([k, v]) => sameNumber(e[k], v)))) {
+        counts.unchanged++;
+      } else {
+        await tx.tradingData.updateMany({ where: { productId, region, fy }, data: values });
+        counts.updated++;
       }
     }
+  }, { timeout: 120000 });
+  return summary('Trading figures', counts);
+}));
 
-    res.json({ imported, message: `Imported ${imported} coverage entries` });
-  } catch (err) {
-    next(err);
-  }
-});
+// ─── Costs (one row per product line) ─────────────────────────────────────────
+// Same figures as the cost sheet; totals are recalculated, the "calculated" columns are ignored.
+router.post('/costs', upload.single('file'), handle(async (req) => {
+  const { rows } = requireSheet(needFile(req), ['Product Family', 'Product Line', 'FY'], COST_SHEET);
+  const lines = await prisma.product.findMany({
+    where: { showInCatalog: true },
+    select: { family: true, productLine: true },
+    distinct: ['family', 'productLine'],
+  });
+  const lineKey = (family, line) => `${str(family).toLowerCase()}|${str(line).toLowerCase()}`;
+  const byKey = new Map(lines.map((l) => [lineKey(l.family, l.productLine), l]));
+  const problems = [];
+  const changes = new Map();
+  let skipped = 0;
 
-// POST /api/upload/sla
-router.post('/sla', upload.single('file'), async (req, res, next) => {
-  try {
-    const workbook = XLSX.read(req.file.buffer);
-    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
-    let imported = 0;
-
-    for (const row of rows) {
-      const product = await prisma.product.findFirst({
-        where: { name: { contains: row['Product Name'] || row['Product'], mode: 'insensitive' } },
-      });
-      if (!product) continue;
-
-      await prisma.slaData.upsert({
-        where: { productId: product.id },
-        create: {
-          productId: product.id,
-          availability: row['Availability'] || '',
-          mttr: row['MTTR'] || '',
-          responseTime: row['Response Time'] || '',
-          supportHours: row['Support Hours'] || '',
-          escalation: row['Escalation'] || null,
-          reviewFreq: row['Review Frequency'] || null,
-        },
-        update: {
-          availability: row['Availability'] || '',
-          mttr: row['MTTR'] || '',
-          responseTime: row['Response Time'] || '',
-          supportHours: row['Support Hours'] || '',
-          escalation: row['Escalation'] || null,
-          reviewFreq: row['Review Frequency'] || null,
-        },
-      });
-      imported++;
+  for (const row of rows) {
+    const where = `row ${row.__line}${str(row['Product Line']) ? ` (${str(row['Product Line'])})` : ''}`;
+    const given = {};
+    for (const c of COST_INPUTS) {
+      const n = cellNumber(row[c.header]);
+      if (Number.isNaN(n)) problems.push(`${where}: "${c.header}" must be a number`);
+      else if (n !== undefined) given[c.header] = { path: c.path, value: n };
     }
-
-    res.json({ imported, message: `Imported ${imported} SLA records` });
-  } catch (err) {
-    next(err);
+    if (Object.keys(given).length === 0) { skipped++; continue; }
+    const line = byKey.get(lineKey(row['Product Family'], row['Product Line']));
+    if (!line) { problems.push(`${where}: product family / line not found in the catalog`); continue; }
+    const fy = str(row.FY).toUpperCase();
+    if (!/^FY\d{2}$/.test(fy)) { problems.push(`${where}: FY must look like FY28`); continue; }
+    const key = `${lineKey(line.family, line.productLine)}|${fy}`;
+    if (changes.has(key)) { problems.push(`${where}: ${line.productLine} / ${fy} appears more than once in the file`); continue; }
+    changes.set(key, { line, fy, given, where });
   }
-});
+  rejectIfProblems(problems);
 
-// POST /api/upload/bizcase
-router.post('/bizcase', upload.single('file'), async (req, res, next) => {
-  try {
-    const workbook = XLSX.read(req.file.buffer);
-    // Look for P&L sheet, fall back to first sheet
-    const sheetName = workbook.SheetNames.find(n => n.includes('P&L')) || workbook.SheetNames[0];
-    const sheet = workbook.Sheets[sheetName];
-    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+  // Start from what is stored, apply the filled-in cells, validate like the cost sheet does
+  const ready = [];
+  for (const { line, fy, given, where } of changes.values()) {
+    const stored = await prisma.costAllocation.findUnique({
+      where: { serviceTower_serviceOffering_fy: { serviceTower: line.family, serviceOffering: line.productLine, fy } },
+    });
+    const before = stored ? (stored.breakdown || breakdownFromColumns(stored)) : emptyBreakdown();
+    const next = JSON.parse(JSON.stringify(before));
+    for (const { path, value } of Object.values(given)) (next[path[0]] ??= {})[path[1]] = value;
+    const { breakdown, error } = cleanBreakdown(next);
+    if (error) { problems.push(`${where}: ${error}`); continue; }
+    ready.push({ line, fy, breakdown, unchanged: stored && JSON.stringify(cleanBreakdown(before).breakdown) === JSON.stringify(breakdown), isNew: !stored });
+  }
+  rejectIfProblems(problems);
 
-    // Resolve the product line: prefer productFamily + productLine query params,
-    // fall back to cell B1 (a product line or product name from the catalog)
+  const counts = { created: 0, updated: 0, unchanged: 0, skipped };
+  for (const r of ready) {
+    if (r.unchanged) { counts.unchanged++; continue; }
+    await saveLineBreakdown(r.line, r.fy, r.breakdown);
+    counts[r.isNew ? 'created' : 'updated']++;
+  }
+  return summary('Product line costs', counts);
+}));
+
+// ─── Country coverage ─────────────────────────────────────────────────────────
+router.post('/coverage', upload.single('file'), handle(async (req) => {
+  const { rows, headers } = requireSheet(needFile(req), ['Product Name'], COVERAGE_SHEET);
+  const countries = COUNTRIES.filter((c) => headers.includes(c));
+  if (countries.length === 0) throw fail(400, `This file has no country columns (${COUNTRIES.join(', ')}). Export Country Coverage from the portal to get the right layout.`);
+  const match = await productMatcher();
+  const problems = [];
+  const changes = [];
+  let skipped = 0;
+
+  for (const row of rows) {
+    const values = {};
+    for (const c of countries) {
+      if (isBlank(row[c])) continue;
+      const raw = str(row[c]).toLowerCase().replace(/^n\/a$/, 'na');
+      if (!COVERAGE_STATUSES.includes(raw)) problems.push(`${describeRow(row)}: ${c} must be one of ${COVERAGE_STATUSES.join(', ')}`);
+      else values[c] = raw;
+    }
+    if (Object.keys(values).length === 0) { skipped++; continue; }
+    const product = match(row);
+    if (!product) { problems.push(`${describeRow(row)}: product not found in the portal`); continue; }
+    changes.push({ product, values });
+  }
+  rejectIfProblems(problems);
+
+  const counts = { created: 0, updated: 0, unchanged: 0, skipped };
+  await prisma.$transaction(async (tx) => {
+    for (const { product, values } of changes) {
+      const existing = await tx.countryCoverage.findMany({ where: { productId: product.id } });
+      for (const [countryCode, status] of Object.entries(values)) {
+        const e = existing.find((x) => x.countryCode === countryCode);
+        if (e && e.status === status) { counts.unchanged++; continue; }
+        await tx.countryCoverage.upsert({
+          where: { productId_countryCode: { productId: product.id, countryCode } },
+          create: { productId: product.id, countryCode, status },
+          update: { status },
+        });
+        counts[e ? 'updated' : 'created']++;
+      }
+    }
+  }, { timeout: 120000 });
+  return summary('Country coverage entries', counts);
+}));
+
+// ─── SLA ──────────────────────────────────────────────────────────────────────
+router.post('/sla', upload.single('file'), handle(async (req) => {
+  const { rows } = requireSheet(needFile(req), ['Product Name', 'Availability'], SLA_SHEET);
+  const match = await productMatcher();
+  const problems = [];
+  const changes = [];
+  let skipped = 0;
+
+  for (const row of rows) {
+    const values = {};
+    for (const f of SLA_FIELDS) if (!isBlank(row[f.header])) values[f.field] = str(row[f.header]);
+    if (Object.keys(values).length === 0) { skipped++; continue; }
+    const product = match(row);
+    if (!product) { problems.push(`${describeRow(row)}: product not found in the portal`); continue; }
+    changes.push({ product, values });
+  }
+  rejectIfProblems(problems);
+
+  const counts = { created: 0, updated: 0, unchanged: 0, skipped };
+  await prisma.$transaction(async (tx) => {
+    for (const { product, values } of changes) {
+      const e = await tx.slaData.findUnique({ where: { productId: product.id } });
+      if (e && Object.entries(values).every(([k, v]) => sameText(e[k], v))) { counts.unchanged++; continue; }
+      await tx.slaData.upsert({
+        where: { productId: product.id },
+        create: { productId: product.id, availability: '', mttr: '', responseTime: '', supportHours: '', ...values },
+        update: values,
+      });
+      counts[e ? 'updated' : 'created']++;
+    }
+  }, { timeout: 120000 });
+  return summary('SLAs', counts);
+}));
+
+// ─── Product requests ─────────────────────────────────────────────────────────
+// Updates Status, Priority and VBI feedback by Request ID. Requests aren't created or deleted
+// here, and what the requester wrote isn't changed.
+router.post('/requests', upload.single('file'), handle(async (req) => {
+  const { rows } = requireSheet(needFile(req), ['Request ID', 'Status', 'Priority'], REQUEST_SHEET);
+  const existing = new Map((await prisma.featureRequest.findMany({ select: { id: true, status: true, priority: true, vbiFeedback: true } })).map((r) => [r.id, r]));
+  const problems = [];
+  const changes = [];
+  const seen = new Set();
+  let skipped = 0;
+
+  for (const row of rows) {
+    const where = `row ${row.__line}`;
+    const id = Number(str(row['Request ID']));
+    if (!Number.isInteger(id) || id <= 0) { problems.push(`${where}: Request ID must be a number from the export`); continue; }
+    const current = existing.get(id);
+    if (!current) { problems.push(`${where}: request ${id} doesn't exist in the portal`); continue; }
+    if (seen.has(id)) { problems.push(`${where}: request ${id} appears more than once in the file`); continue; }
+    seen.add(id);
+    const values = {};
+    if (!isBlank(row.Status)) {
+      const s = pick(REQUEST_STATUSES, row.Status);
+      if (!s) problems.push(`${where} (request ${id}): Status must be one of ${REQUEST_STATUSES.join(', ')}`);
+      else values.status = s;
+    }
+    if (!isBlank(row.Priority)) {
+      const p = pick(REQUEST_PRIORITIES, row.Priority);
+      if (!p) problems.push(`${where} (request ${id}): Priority must be one of ${REQUEST_PRIORITIES.join(', ')}`);
+      else values.priority = p;
+    }
+    const feedback = row['VBI Product & Services Feedback'];
+    if (!isBlank(feedback)) values.vbiFeedback = String(feedback).trim();
+    if (Object.keys(values).length === 0) { skipped++; continue; }
+    changes.push({ id, changed: Object.fromEntries(Object.entries(values).filter(([k, v]) => !sameText(current[k], v))) });
+  }
+  rejectIfProblems(problems);
+
+  const counts = { updated: 0, unchanged: 0, skipped };
+  await prisma.$transaction(async (tx) => {
+    for (const { id, changed } of changes) {
+      if (Object.keys(changed).length === 0) { counts.unchanged++; continue; }
+      await tx.featureRequest.update({ where: { id }, data: changed });
+      counts.updated++;
+    }
+  });
+  return summary('Product requests', counts);
+}));
+
+// ─── Business cases ───────────────────────────────────────────────────────────
+// Reads every "P&L" sheet: B1 product line, D1 product family, header on row 3, one row per
+// P&L line, then the FY27-FY31 summary (Payback in years). A template, a single export or the
+// export of all business cases can be uploaded. The query's productFamily + productLine pick
+// the line for a single-sheet file (Business Case page).
+
+function parseBizcaseSheet(rows, sheetName) {
+  const headerIdx = rows.findIndex((r) => str(r?.[0]) === 'Business Case P&L');
+  const dataStart = headerIdx >= 0 ? headerIdx + 1 : 3;
+  const summaryIdx = rows.findIndex((r, i) => i >= dataStart && str(r?.[0]) === 'FY27-FY31');
+  const end = summaryIdx > 0 ? summaryIdx : rows.length;
+  const problems = [];
+  const num = (v, what) => {
+    const s = str(v).replace(/%$/, '');
+    if (s === '' || /^n\/?a$/i.test(s)) return null;
+    const n = cellNumber(s);
+    if (Number.isNaN(n)) { problems.push(`${sheetName}: ${what} must be a number`); return null; }
+    return n;
+  };
+  const lineItems = [];
+  for (let i = dataStart; i < end; i++) {
+    const label = str(rows[i]?.[0]);
+    if (!label) continue;
+    const vals = [1, 2, 3, 4, 5].map((c) => num(rows[i]?.[c], `"${label}" FY${26 + c}`));
+    lineItems.push({ lineItem: label, fy27: vals[0], fy28: vals[1], fy29: vals[2], fy30: vals[3], fy31: vals[4] });
+  }
+  const metrics = { npv: null, roi: null, irr: null, paybackMonths: null };
+  if (summaryIdx > 0) {
+    for (let i = summaryIdx + 1; i < rows.length; i++) {
+      const label = str(rows[i]?.[0]).toLowerCase();
+      const v = rows[i]?.[1];
+      if (label === 'npv') metrics.npv = num(v, 'NPV');
+      if (label === 'roi') metrics.roi = num(v, 'RoI');
+      if (label === 'irr') metrics.irr = num(v, 'IRR');
+      if (label === 'payback') {
+        const years = num(str(v).replace(/\s*(years?|yrs?)$/i, ''), 'Payback (years)');
+        metrics.paybackMonths = years == null ? null : Math.round(years * 12);
+      }
+    }
+  }
+  return { lineItems, metrics, problems };
+}
+
+router.post('/bizcase', upload.single('file'), handle(async (req) => {
+  const wb = XLSX.read(needFile(req));
+  const names = wb.SheetNames.filter((n) => n.includes('P&L'));
+  if (names.length === 0) names.push(wb.SheetNames.find((n) => n !== 'Instructions') || wb.SheetNames[0]);
+  const catalogLines = await prisma.product.findMany({
+    where: { showInCatalog: true },
+    select: { family: true, productLine: true, name: true },
+  });
+  const lower = (s) => str(s).toLowerCase();
+  const problems = [];
+  const ready = [];
+  const seen = new Set();
+
+  for (const sheetName of names) {
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: '' });
     let line;
-    if (req.query.productFamily && req.query.productLine) {
-      line = await prisma.product.findFirst({
-        where: { showInCatalog: true, family: String(req.query.productFamily), productLine: String(req.query.productLine) },
-        select: { family: true, productLine: true },
-      });
-      if (!line) return res.status(400).json({ error: 'Selected product line not found in the catalog' });
+    if (req.query.productFamily && req.query.productLine && names.length === 1) {
+      line = catalogLines.find((l) => l.family === String(req.query.productFamily) && l.productLine === String(req.query.productLine));
+      if (!line) { problems.push('The selected product line is not in the catalog'); continue; }
     } else {
-      const name = String(rows[0]?.[1] || '').trim();
-      if (!name) return res.status(400).json({ error: 'Product line not found in cell B1 of the P&L sheet' });
-      line = await prisma.product.findFirst({
-        where: { showInCatalog: true, OR: [{ productLine: { equals: name, mode: 'insensitive' } }, { name: { equals: name, mode: 'insensitive' } }] },
-        select: { family: true, productLine: true },
-      });
-      if (!line) return res.status(400).json({ error: `"${name}" is not a product line or product in the catalog` });
+      const name = str(rows[0]?.[1]);
+      const family = str(rows[0]?.[2]).toLowerCase().startsWith('family') ? str(rows[0]?.[3]) : '';
+      if (!name) { problems.push(`${sheetName}: put the product line in cell B1 (and its family in D1)`); continue; }
+      let matches = catalogLines.filter((l) => lower(l.productLine) === lower(name));
+      if (matches.length === 0) matches = catalogLines.filter((l) => lower(l.name) === lower(name)); // a product name
+      if (family) matches = matches.filter((l) => lower(l.family) === lower(family));
+      const distinct = [...new Map(matches.map((l) => [`${l.family}|${l.productLine}`, l])).values()];
+      if (distinct.length === 0) { problems.push(`${sheetName}: "${name}"${family ? ` in family "${family}"` : ''} is not a product line in the catalog`); continue; }
+      if (distinct.length > 1) { problems.push(`${sheetName}: "${name}" is a product line in more than one family — put the family in cell D1`); continue; }
+      line = distinct[0];
     }
+    const key = `${line.family}|${line.productLine}`;
+    if (seen.has(key)) { problems.push(`${sheetName}: ${line.productLine} appears on more than one sheet`); continue; }
+    seen.add(key);
+    const parsed = parseBizcaseSheet(rows, sheetName);
+    problems.push(...parsed.problems);
+    const { values, error } = cleanValues(valuesFromLines(parsed.lineItems));
+    if (error) { problems.push(`${sheetName}: ${error}`); continue; }
+    ready.push({ line, values, metrics: parsed.metrics });
+  }
+  rejectIfProblems(problems);
 
-    // Row 2 is header: [lineItem, FY27, FY28, FY29, FY30, FY31, Total]
-    // Data rows start at row 3 (index 3)
-    const dataStartIdx = 3;
-
-    // Find the summary section (look for "FY27-FY31" marker)
-    let summaryIdx = -1;
-    for (let i = dataStartIdx; i < rows.length; i++) {
-      const cell = String(rows[i]?.[0] || '').trim();
-      if (cell === 'FY27-FY31') {
-        summaryIdx = i;
-        break;
-      }
-    }
-
-    // Parse line items
-    const lineItems = [];
-    const endIdx = summaryIdx > 0 ? summaryIdx : rows.length;
-
-    for (let i = dataStartIdx; i < endIdx; i++) {
-      const row = rows[i];
-      const label = String(row?.[0] || '').trim();
-      if (!label) continue;
-
-      const parseVal = (v) => {
-        if (v === '' || v === null || v === undefined) return null;
-        // Handle bracketed negatives: (1.5) → -1.5
-        const s = String(v).trim();
-        if (s.startsWith('(') && s.endsWith(')')) {
-          return -parseFloat(s.slice(1, -1)) || null;
-        }
-        const n = parseFloat(s);
-        return isNaN(n) ? null : n;
-      };
-
-      lineItems.push({
-        lineItem: label,
-        fy27: parseVal(row?.[1]),
-        fy28: parseVal(row?.[2]),
-        fy29: parseVal(row?.[3]),
-        fy30: parseVal(row?.[4]),
-        fy31: parseVal(row?.[5]),
-      });
-    }
-
-    // Parse summary
-    let npv = null, roi = null, irr = null, paybackMonths = null;
-    if (summaryIdx > 0) {
-      for (let i = summaryIdx + 1; i < rows.length; i++) {
-        const label = String(rows[i]?.[0] || '').trim().toLowerCase();
-        const val = rows[i]?.[1];
-        if (label === 'npv') npv = parseFloat(val) || null;
-        if (label === 'roi') roi = parseFloat(String(val).replace('%', '')) || null;
-        if (label === 'irr') irr = parseFloat(String(val).replace('%', '').replace('n/a', '')) || null;
-        if (label === 'payback') {
-          const pv = String(val).replace(/[^\d.]/g, '');
-          paybackMonths = pv ? parseFloat(pv) : null;
-        }
-      }
-    }
-
-    // Take the input rows from the sheet; totals, margins, EBITDA and cash flow
-    // are recalculated (see lib/bizcase.js)
-    const { values, error } = cleanValues(valuesFromLines(lineItems));
-    if (error) return res.status(400).json({ error });
-    const stored = linesForStorage(calculate(values));
-    const metrics = { npv, roi, irr, paybackMonths: paybackMonths ? Math.round(paybackMonths * 12) : null };
-
-    await prisma.$transaction(async (tx) => {
+  await prisma.$transaction(async (tx) => {
+    for (const { line, values, metrics } of ready) {
+      const stored = linesForStorage(calculate(values));
       const bizCase = await tx.businessCase.upsert({
         where: { productFamily_productLine: { productFamily: line.family, productLine: line.productLine } },
         create: { productFamily: line.family, productLine: line.productLine, status: 'Draft', ...metrics },
@@ -359,16 +392,14 @@ router.post('/bizcase', upload.single('file'), async (req, res, next) => {
       });
       await tx.businessCaseLine.deleteMany({ where: { businessCaseId: bizCase.id } });
       await tx.businessCaseLine.createMany({ data: stored.map((l) => ({ businessCaseId: bizCase.id, ...l })) });
-    });
+    }
+  });
 
-    const filled = BIZCASE_ROWS.filter((r) => r.input && Object.values(values[r.lineItem]).some((v) => v != null)).length;
-    res.json({
-      imported: filled,
-      message: `Imported business case for "${line.productLine}" (${filled} input lines; totals recalculated)`,
-    });
-  } catch (err) {
-    next(err);
-  }
-});
+  const filled = (v) => BIZCASE_ROWS.filter((r) => r.input && Object.values(v[r.lineItem]).some((x) => x != null)).length;
+  const message = ready.length === 1
+    ? `Imported business case for "${ready[0].line.productLine}" (${filled(ready[0].values)} input lines; totals recalculated)`
+    : `Imported ${ready.length} business cases (totals recalculated)`;
+  return { imported: ready.length, message };
+}));
 
 export default router;

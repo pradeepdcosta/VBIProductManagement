@@ -1,347 +1,282 @@
+// Excel exports. Each export writes exactly the layout its import reads (see lib/dataFormats.js,
+// lib/npdFormat.js), so a file can be exported, edited in Excel and imported back.
+
 import { Router } from 'express';
 import XLSX from 'xlsx';
 import prisma from '../lib/prisma.js';
+import { BIZCASE_ROWS } from '../lib/bizcase.js';
+import { sheetFromRows, sendWorkbook, stamp, productIdCells, isoDate } from '../lib/sheets.js';
+import {
+  TAXONOMY_SHEET, TAXONOMY_FILE_COLUMNS, TAXONOMY_SHOW_COLUMN,
+  TRADING_SHEET, TRADING_COLUMNS, TRADING_FIGURES, TRADING_REGIONS,
+  COST_SHEET, COST_COLUMNS, COST_INPUTS, COST_TOTALS,
+  COVERAGE_SHEET, COVERAGE_COLUMNS, COUNTRIES,
+  SLA_SHEET, SLA_COLUMNS, SLA_FIELDS,
+  REQUEST_SHEET, REQUEST_COLUMNS,
+} from '../lib/dataFormats.js';
+import { NPD_SHEET, ALL_NPD_COLUMNS, actionRow, epicRow } from '../lib/npdFormat.js';
+import { DEFAULT_TRADING_FY } from './trading.js';
+import { breakdownFromColumns, totals, DEFAULT_COST_FY } from './costs.js';
 
 const router = Router();
-
-// GET /api/export/catalog
-router.get('/catalog', async (req, res, next) => {
-  try {
-    const products = await prisma.product.findMany({
-      orderBy: [{ category: 'asc' }, { family: 'asc' }, { productLine: 'asc' }],
-    });
-
-    const data = products.map((p) => ({
-      'Product Category': p.category,
-      'Product Family': p.family,
-      'Product Line': p.productLine,
-      'Product Name': p.name,
-      Status: p.status,
-      Owner: p.owner,
-    }));
-
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(data);
-    XLSX.utils.book_append_sheet(wb, ws, 'Products');
-    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename=vbi_product_catalog.xlsx');
-    res.send(buffer);
-  } catch (err) {
-    next(err);
-  }
+const fyParam = (v, fallback) => (/^FY\d{2}$/.test(String(v || '').toUpperCase()) ? String(v).toUpperCase() : fallback);
+const catalogProducts = () => prisma.product.findMany({
+  where: { showInCatalog: true },
+  orderBy: [{ category: 'asc' }, { family: 'asc' }, { productLine: 'asc' }, { name: 'asc' }],
 });
 
-// GET /api/export/trading
-router.get('/trading', async (req, res, next) => {
+// GET /api/export/years — the years that have data, per dataset (the year pickers use these,
+// so no year is fixed in the code)
+router.get('/years', async (req, res, next) => {
   try {
-    const trading = await prisma.tradingData.findMany({
-      include: { product: { select: { name: true, category: true } } },
-      orderBy: [{ fy: 'desc' }, { region: 'asc' }],
-    });
-
-    const data = trading.map((t) => ({
-      'Product Name': t.product.name,
-      Category: t.product.category,
-      Region: t.region,
-      FY: t.fy,
-      'Actual (€M)': t.actualEur,
-      'Target (€M)': t.targetEur,
-      'PY Actual (€M)': t.pyActualEur,
-    }));
-
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(data);
-    XLSX.utils.book_append_sheet(wb, ws, 'Trading');
-    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename=vbi_trading_report.xlsx');
-    res.send(buffer);
-  } catch (err) {
-    next(err);
-  }
+    const distinct = async (model) => (await prisma[model].findMany({ select: { fy: true }, distinct: ['fy'] })).map((r) => r.fy).filter(Boolean).sort();
+    res.json({ npd: await distinct('npdInitiative'), trading: await distinct('tradingData'), costs: await distinct('costAllocation') });
+  } catch (err) { next(err); }
 });
 
-// GET /api/export/npd
+// GET /api/export/taxonomy — every product (shown and hidden) in the taxonomy file layout.
+// Re-import with Admin → Product Taxonomy. (/catalog is the same file, kept for old links.)
+async function exportTaxonomy(req, res, next) {
+  try {
+    const products = await prisma.product.findMany({ orderBy: [{ category: 'asc' }, { family: 'asc' }, { productLine: 'asc' }, { name: 'asc' }] });
+    const rows = products.map((p) => {
+      const original = p.taxonomy && typeof p.taxonomy === 'object' ? p.taxonomy : {};
+      const row = Object.fromEntries(TAXONOMY_FILE_COLUMNS.map((c) => [c, original[c] ?? '']));
+      // Current portal values win over the originally uploaded ones
+      Object.assign(row, {
+        'Product Offering ID': p.offeringId || '',
+        'Product Name': p.name,
+        'Product Portfolio Name': p.category,
+        'Product Family Name': p.family,
+        'Product Line Name': p.productLine,
+        Market: p.market || '',
+        'Main Lifecycle Stage': p.mainLifecycle || '',
+        'Lifecycle Stage': p.lifecycleStage || '',
+        'VBI Portal List': p.portalList || '',
+        'New VBI Checked': p.vbiChecked || '',
+        'Product Manager Email': p.managerEmail || '',
+        'Product Offering Description': p.description || '',
+        [TAXONOMY_SHOW_COLUMN]: p.showInCatalog ? 'Yes' : 'No',
+      });
+      return row;
+    });
+    const columns = [...TAXONOMY_FILE_COLUMNS, TAXONOMY_SHOW_COLUMN].map((h) => ({ header: h, width: ['Product Name', 'Product Offering Description'].includes(h) ? 40 : 18 }));
+    sendWorkbook(res, `vbi_product_taxonomy_${stamp()}.xlsx`, [{ name: TAXONOMY_SHEET, ws: sheetFromRows(columns, rows) }]);
+  } catch (err) { next(err); }
+}
+router.get('/taxonomy', exportTaxonomy);
+router.get('/catalog', exportTaxonomy);
+
+// GET /api/export/npd?fy=FY28 — the NPD cycle in the NPD file layout (actions and their epics)
+// plus the portal's columns. Re-import with Admin → NPD Import for the same year.
 router.get('/npd', async (req, res, next) => {
   try {
-    const npd = await prisma.npdStage.findMany({
-      include: { product: { select: { name: true, category: true } } },
+    const fy = fyParam(req.query.fy, 'FY28');
+    const initiatives = await prisma.npdInitiative.findMany({
+      where: { fy },
+      orderBy: [{ externalId: 'asc' }, { id: 'asc' }],
     });
-
-    const stageLabel = (v) => (v === 1 ? 'Done' : v === 2 ? 'Active' : 'Todo');
-    const data = npd.map((n) => ({
-      'Product Name': n.product.name,
-      Category: n.product.category,
-      Concept: stageLabel(n.concept),
-      'Business Case': stageLabel(n.bizCase),
-      Design: stageLabel(n.design),
-      GTM: stageLabel(n.gtm),
-      'Sales Enablement': stageLabel(n.salesEnable),
-      Distribution: stageLabel(n.distribution),
-      'SLA Definition': stageLabel(n.slaDefinition),
-      Launch: stageLabel(n.launch),
-      Owner: n.owner,
-    }));
-
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(data);
-    XLSX.utils.book_append_sheet(wb, ws, 'NPD Pipeline');
-    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename=vbi_npd_tracker.xlsx');
-    res.send(buffer);
-  } catch (err) {
-    next(err);
-  }
+    const epics = await prisma.npdEpic.findMany({
+      where: { initiativeId: { in: initiatives.map((i) => String(i.id)) } },
+      orderBy: [{ externalEpicId: 'asc' }, { id: 'asc' }],
+    });
+    const rows = [];
+    for (const i of initiatives) {
+      const own = epics.filter((e) => e.initiativeId === String(i.id));
+      rows.push(actionRow(i, own));
+      for (const e of own) rows.push(epicRow(i, e));
+    }
+    const wide = ['NPD Action', 'Epic', 'Epic Details', 'VBI NPD Action Response', 'VBI Epic Response', 'Group Accountability', 'VBI (Market) Accountability'];
+    const columns = ALL_NPD_COLUMNS.map((h) => ({ header: h, width: wide.includes(h) ? 40 : Math.max(12, Math.min(28, h.length + 2)) }));
+    sendWorkbook(res, `vbi_npd_${fy}_${stamp()}.xlsx`, [{ name: NPD_SHEET, ws: sheetFromRows(columns, rows) }]);
+  } catch (err) { next(err); }
 });
 
-// GET /api/export/costs
+// GET /api/export/costs?fy=FY28 — Cost Management, one row per catalog product line.
+// Lines without figures yet are listed with blank cells (placeholders are never exported).
 router.get('/costs', async (req, res, next) => {
   try {
-    const costs = await prisma.productCost.findMany({
-      include: { product: { select: { name: true, category: true, family: true } } },
-      orderBy: [{ fy: 'desc' }],
+    const fy = fyParam(req.query.fy, DEFAULT_COST_FY);
+    const lines = await prisma.product.findMany({
+      where: { showInCatalog: true },
+      select: { category: true, family: true, productLine: true },
+      distinct: ['family', 'productLine'],
+      orderBy: [{ category: 'asc' }, { family: 'asc' }, { productLine: 'asc' }],
     });
-
-    const data = costs.map((c) => ({
-      'Product Name': c.product.name,
-      Category: c.product.category,
-      Family: c.product.family,
-      Component: c.component,
-      'Amount (€M)': c.amountEur,
-      FY: c.fy,
-    }));
-
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(data);
-    XLSX.utils.book_append_sheet(wb, ws, 'Costs');
-    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename=vbi_cost_summary.xlsx');
-    res.send(buffer);
-  } catch (err) {
-    next(err);
-  }
+    const stored = await prisma.costAllocation.findMany({ where: { fy } });
+    const byLine = new Map(stored.map((s) => [`${s.serviceTower}|${s.serviceOffering}`, s]));
+    const rows = lines.map((l) => {
+      const row = { Portfolio: l.category, 'Product Family': l.family, 'Product Line': l.productLine, FY: fy };
+      const s = byLine.get(`${l.family}|${l.productLine}`);
+      if (s) {
+        const b = s.breakdown || breakdownFromColumns(s);
+        for (const c of COST_INPUTS) row[c.header] = b[c.path[0]]?.[c.path[1]] ?? 0;
+        const t = totals(b);
+        for (const c of COST_TOTALS) row[c.header] = t[c.field];
+      }
+      return row;
+    });
+    sendWorkbook(res, `vbi_costs_${fy}_${stamp()}.xlsx`, [{ name: COST_SHEET, ws: sheetFromRows(COST_COLUMNS, rows) }]);
+  } catch (err) { next(err); }
 });
 
-// P&L template row definitions
-const BIZCASE_TEMPLATE_ROWS = [
-  { section: 'Revenue', lineItem: 'Revenue - Service Recurring Americas', sortOrder: 1 },
-  { section: 'Revenue', lineItem: 'Revenue - Service Recurring APAC', sortOrder: 2 },
-  { section: 'Revenue', lineItem: 'Revenue - Service Recurring Others', sortOrder: 3 },
-  { section: 'Revenue', lineItem: 'Total Service Revenue', sortOrder: 4, isTotal: true },
-  { section: 'Revenue', lineItem: 'Revenue - Non Service Recurring', sortOrder: 5 },
-  { section: 'Revenue', lineItem: 'Revenue - Non Service Non Recurring', sortOrder: 6 },
-  { section: 'Revenue', lineItem: 'Total Non Service Revenue', sortOrder: 7, isTotal: true },
-  { section: 'Revenue', lineItem: 'Total Revenue', sortOrder: 8, isTotal: true },
-  { section: 'Cost of Sale', lineItem: 'CoS - Service Recurring', sortOrder: 9 },
-  { section: 'Cost of Sale', lineItem: 'CoS - Service Non Recurring', sortOrder: 10 },
-  { section: 'Cost of Sale', lineItem: 'Total Service Cost of Sale', sortOrder: 11, isTotal: true },
-  { section: 'Cost of Sale', lineItem: 'CoS - Non Service Recurring', sortOrder: 12 },
-  { section: 'Cost of Sale', lineItem: 'CoS - Non Service Non Recurring', sortOrder: 13 },
-  { section: 'Cost of Sale', lineItem: 'Total Non Service Cost of Sale', sortOrder: 14, isTotal: true },
-  { section: 'Cost of Sale', lineItem: 'Total Cost of Sale', sortOrder: 15, isTotal: true },
-  { section: 'Margin', lineItem: 'Sales variable margin - Service', sortOrder: 16 },
-  { section: 'Margin', lineItem: 'Sales variable margin - Service %', sortOrder: 17 },
-  { section: 'Margin', lineItem: 'Sales variable margin - Non Service', sortOrder: 18 },
-  { section: 'Margin', lineItem: 'Sales variable margin - Non Service %', sortOrder: 19 },
-  { section: 'Margin', lineItem: 'Total Sales variable margin', sortOrder: 20, isTotal: true },
-  { section: 'Margin', lineItem: 'Total Sales variable margin %', sortOrder: 21, isTotal: true },
-  { section: 'OpEx', lineItem: 'OpEx Run & Maintain', sortOrder: 22 },
-  { section: 'OpEx', lineItem: 'OpEx New development', sortOrder: 23 },
-  { section: 'OpEx', lineItem: 'OpEx Operation/Market/Customer impact', sortOrder: 24 },
-  { section: 'OpEx', lineItem: 'OpEx Market cost', sortOrder: 25 },
-  { section: 'OpEx', lineItem: 'Customer (OpEx)', sortOrder: 26 },
-  { section: 'OpEx', lineItem: 'VB overheads', sortOrder: 27 },
-  { section: 'OpEx', lineItem: 'Total OpEx', sortOrder: 28, isTotal: true },
-  { section: 'EBITDA', lineItem: 'EBITDA', sortOrder: 29, isTotal: true },
-  { section: 'CapEx', lineItem: 'CapEx Run & Maintain', sortOrder: 30 },
-  { section: 'CapEx', lineItem: 'CapEx New development', sortOrder: 31 },
-  { section: 'CapEx', lineItem: 'CapEx Operation/Market/Customer impact', sortOrder: 32 },
-  { section: 'CapEx', lineItem: 'CapEx Market cost', sortOrder: 33 },
-  { section: 'CapEx', lineItem: 'Customer (CapEx)', sortOrder: 34 },
-  { section: 'CapEx', lineItem: 'Cap OH Customer', sortOrder: 35 },
-  { section: 'CapEx', lineItem: 'Cap OH Run & Maintain', sortOrder: 36 },
-  { section: 'CapEx', lineItem: 'Cap OH New Development', sortOrder: 37 },
-  { section: 'CapEx', lineItem: 'Total CapEx', sortOrder: 38, isTotal: true },
-  { section: 'Cash Flow', lineItem: 'Incremental Cash flow', sortOrder: 39, isTotal: true },
-  { section: 'Cash Flow', lineItem: 'Cash margin %', sortOrder: 40, isTotal: true },
-];
+// GET /api/export/trading?fy=FY28 — every catalog product × region, with real figures where
+// they have been loaded and blank cells otherwise (placeholders are never exported).
+router.get('/trading', async (req, res, next) => {
+  try {
+    const fy = fyParam(req.query.fy, DEFAULT_TRADING_FY);
+    const products = await prisma.product.findMany({
+      where: { showInCatalog: true },
+      include: { trading: { where: { fy } } },
+      orderBy: [{ category: 'asc' }, { family: 'asc' }, { productLine: 'asc' }, { name: 'asc' }],
+    });
+    const rows = [];
+    for (const p of products) {
+      for (const region of TRADING_REGIONS) {
+        const t = p.trading.find((x) => x.region === region);
+        const row = { ...productIdCells(p), Region: region, FY: fy };
+        if (t) for (const f of TRADING_FIGURES) row[f.header] = t[f.field] ?? '';
+        rows.push(row);
+      }
+    }
+    sendWorkbook(res, `vbi_trading_${fy}_${stamp()}.xlsx`, [{ name: TRADING_SHEET, ws: sheetFromRows(TRADING_COLUMNS, rows) }]);
+  } catch (err) { next(err); }
+});
 
-// GET /api/export/bizcase-template — downloadable blank template
+// GET /api/export/coverage — every catalog product with its status per country
+router.get('/coverage', async (req, res, next) => {
+  try {
+    const products = await prisma.product.findMany({
+      where: { showInCatalog: true },
+      include: { coverage: true },
+      orderBy: [{ category: 'asc' }, { family: 'asc' }, { productLine: 'asc' }, { name: 'asc' }],
+    });
+    const rows = products.map((p) => {
+      const row = productIdCells(p);
+      for (const c of COUNTRIES) row[c] = p.coverage.find((x) => x.countryCode === c)?.status || '';
+      return row;
+    });
+    sendWorkbook(res, `vbi_country_coverage_${stamp()}.xlsx`, [{ name: COVERAGE_SHEET, ws: sheetFromRows(COVERAGE_COLUMNS, rows) }]);
+  } catch (err) { next(err); }
+});
+
+// GET /api/export/sla — every catalog product with its SLA
+router.get('/sla', async (req, res, next) => {
+  try {
+    const products = await prisma.product.findMany({
+      where: { showInCatalog: true },
+      include: { sla: true },
+      orderBy: [{ category: 'asc' }, { family: 'asc' }, { productLine: 'asc' }, { name: 'asc' }],
+    });
+    const rows = products.map((p) => {
+      const row = productIdCells(p);
+      for (const f of SLA_FIELDS) row[f.header] = p.sla?.[f.field] || '';
+      return row;
+    });
+    sendWorkbook(res, `vbi_sla_${stamp()}.xlsx`, [{ name: SLA_SHEET, ws: sheetFromRows(SLA_COLUMNS, rows) }]);
+  } catch (err) { next(err); }
+});
+
+// ─── Business cases ───────────────────────────────────────────────────────────
+// One "P&L" sheet per business case: B1 product line, D1 product family, header on row 3,
+// one row per P&L line, then the FY27-FY31 summary (Payback in years).
+
+function bizcaseSheet({ productLine = '', productFamily = '', status = '', lines = [], npv = '', roi = '', irr = '', paybackMonths = null }) {
+  const byItem = new Map(lines.map((l) => [l.lineItem, l]));
+  const aoa = [
+    ['Product Line:', productLine, 'Family:', productFamily, 'Status:', status, ''],
+    [''],
+    ['Business Case P&L', 'FY27 (€m)', 'FY28 (€m)', 'FY29 (€m)', 'FY30 (€m)', 'FY31 (€m)', 'Total FY27-FY31 (€m)'],
+  ];
+  for (const row of BIZCASE_ROWS) {
+    const l = byItem.get(row.lineItem) || {};
+    const vals = ['fy27', 'fy28', 'fy29', 'fy30', 'fy31'].map((k) => l[k] ?? '');
+    const sum = vals.filter((v) => v !== '').reduce((s, v) => s + v, 0);
+    aoa.push([row.lineItem, ...vals, row.percent || vals.every((v) => v === '') ? '' : Math.round(sum * 10000) / 10000]);
+  }
+  aoa.push(['']);
+  aoa.push(['FY27-FY31']);
+  aoa.push(['NPV', npv ?? '']);
+  aoa.push(['RoI', roi ?? '']);
+  aoa.push(['IRR', irr ?? '']);
+  aoa.push(['Payback', paybackMonths != null ? Math.round((paybackMonths / 12) * 10) / 10 : '']);
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{ wch: 45 }, { wch: 14 }, { wch: 14 }, { wch: 22 }, { wch: 12 }, { wch: 12 }, { wch: 20 }];
+  return ws;
+}
+
+// GET /api/export/bizcase-template — blank P&L with instructions
 router.get('/bizcase-template', async (req, res, next) => {
   try {
-    const wb = XLSX.utils.book_new();
-
-    // Instructions sheet
-    const instrData = [
+    const instructions = XLSX.utils.aoa_to_sheet([
       ['VBI Business Case P&L Template'],
       [''],
       ['Instructions:'],
-      ['1. Fill in the Product Line in cell B1 of the "P&L" sheet (must match a product line in the catalog), or choose the line when uploading in the portal'],
+      ['1. On the "P&L" sheet, fill in the Product Line in cell B1 and its Product Family in D1 (as in the catalog), or choose the line when uploading from the Business Case page'],
       ['2. Enter values in the FY27-FY31 columns (in €M)'],
-      ['3. Fill in the Summary section at the bottom (NPV, RoI, IRR, Payback)'],
-      ['4. Save and upload via Import / Export > Business Case'],
+      ['3. Fill in the summary at the bottom (NPV, RoI, IRR, Payback in years)'],
+      ['4. Upload via Import / Export → Business Cases, or from the Business Case page'],
       [''],
       ['Notes:'],
-      ['- Use negative numbers in brackets e.g. (1.5) or as -1.5'],
-      ['- Percentage rows: enter as decimals e.g. 28.5 for 28.5%'],
+      ['- Revenue and Cost of Sale are positive numbers; OpEx and CapEx are costs, entered as negatives e.g. -1.5 or (1.5)'],
       ['- Total, margin, EBITDA and cash-flow rows are calculated by the portal; only the input lines are read'],
-      ['- Enter Revenue and Cost of Sale as positive numbers, OpEx and CapEx as negative numbers (costs)'],
-    ];
-    const instrWs = XLSX.utils.aoa_to_sheet(instrData);
-    XLSX.utils.book_append_sheet(wb, instrWs, 'Instructions');
-
-    // P&L sheet
-    const plData = [
-      ['Product Line:', '', '', '', '', '', ''],
-      [''],
-      ['Business Case P&L', 'FY27 (€m)', 'FY28 (€m)', 'FY29 (€m)', 'FY30 (€m)', 'FY31 (€m)', 'Total FY27-FY31 (€m)'],
-    ];
-
-    for (const row of BIZCASE_TEMPLATE_ROWS) {
-      plData.push([row.lineItem, '', '', '', '', '', '']);
-    }
-
-    // Summary section
-    plData.push(['']);
-    plData.push(['FY27-FY31']);
-    plData.push(['NPV', '']);
-    plData.push(['RoI', '']);
-    plData.push(['IRR', '']);
-    plData.push(['Payback', '']);
-
-    const plWs = XLSX.utils.aoa_to_sheet(plData);
-
-    // Set column widths
-    plWs['!cols'] = [
-      { wch: 45 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 18 },
-    ];
-
-    XLSX.utils.book_append_sheet(wb, plWs, 'P&L');
-
-    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename=vbi_business_case_template.xlsx');
-    res.send(buffer);
-  } catch (err) {
-    next(err);
-  }
+      ['- An export of several business cases (one sheet each) can be edited and uploaded back in one go'],
+    ]);
+    instructions['!cols'] = [{ wch: 120 }];
+    sendWorkbook(res, 'vbi_business_case_template.xlsx', [
+      { name: 'Instructions', ws: instructions },
+      { name: 'P&L', ws: bizcaseSheet({}) },
+    ]);
+  } catch (err) { next(err); }
 });
 
-// GET /api/export/bizcase — export existing business case data
+// GET /api/export/bizcase — every business case, one P&L sheet each (same layout as the template)
 router.get('/bizcase', async (req, res, next) => {
   try {
     const cases = await prisma.businessCase.findMany({
-      include: { lines: { orderBy: { sortOrder: 'asc' } } },
+      include: { lines: true },
       orderBy: [{ productFamily: 'asc' }, { productLine: 'asc' }],
     });
-
-    if (cases.length === 0) {
-      return res.status(404).json({ error: 'No business case data to export' });
-    }
-
-    const wb = XLSX.utils.book_new();
-
-    for (const bc of cases) {
-      const plData = [
-        ['Product Line:', bc.productLine, 'Family:', bc.productFamily, 'Status:', bc.status, ''],
-        [''],
-        ['Business Case P&L', 'FY27 (€m)', 'FY28 (€m)', 'FY29 (€m)', 'FY30 (€m)', 'FY31 (€m)', 'Total FY27-FY31 (€m)'],
-      ];
-
-      for (const line of bc.lines) {
-        const total = [line.fy27, line.fy28, line.fy29, line.fy30, line.fy31]
-          .filter(v => v != null).reduce((s, v) => s + v, 0);
-        plData.push([
-          line.lineItem,
-          line.fy27 ?? '',
-          line.fy28 ?? '',
-          line.fy29 ?? '',
-          line.fy30 ?? '',
-          line.fy31 ?? '',
-          total || '',
-        ]);
-      }
-
-      plData.push(['']);
-      plData.push(['FY27-FY31']);
-      plData.push(['NPV', bc.npv ?? '']);
-      plData.push(['RoI', bc.roi ?? '']);
-      plData.push(['IRR', bc.irr ?? '']);
-      plData.push(['Payback', bc.paybackMonths ?? '']);
-
-      const ws = XLSX.utils.aoa_to_sheet(plData);
-      ws['!cols'] = [
-        { wch: 45 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 18 },
-      ];
-
-      // Sanitize sheet name (max 31 chars, no special chars)
-      const sheetName = bc.productLine.replace(/[\\/?*[\]]/g, '').substring(0, 31);
-      XLSX.utils.book_append_sheet(wb, ws, sheetName);
-    }
-
-    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename=vbi_business_cases.xlsx');
-    res.send(buffer);
-  } catch (err) {
-    next(err);
-  }
+    if (cases.length === 0) return res.status(404).json({ error: 'There are no business cases to export yet' });
+    const used = new Set();
+    const sheets = cases.map((bc) => {
+      // Sheet names: "P&L - <line>", max 31 characters, unique
+      let name = `P&L - ${bc.productLine}`.replace(/[\\/?*[\]:]/g, '').slice(0, 31);
+      for (let n = 2; used.has(name); n++) name = `${name.slice(0, 27)} (${n})`;
+      used.add(name);
+      return { name, ws: bizcaseSheet(bc) };
+    });
+    sendWorkbook(res, `vbi_business_cases_${stamp()}.xlsx`, sheets);
+  } catch (err) { next(err); }
 });
 
-// GET /api/export/requests — every product request, one row each, for analysis in Excel.
-// The private magic-link tokens are deliberately left out (they grant edit access).
+// GET /api/export/requests — every product request, one row each. The private magic-link
+// tokens are deliberately left out (they grant edit access). Re-importing updates Status,
+// Priority and VBI feedback by Request ID.
 router.get('/requests', async (req, res, next) => {
   try {
     const requests = await prisma.featureRequest.findMany({ orderBy: { createdAt: 'desc' } });
-    const data = requests.map((r) => {
-      const created = new Date(r.createdAt);
-      return {
-        'Request ID': r.id,
-        'Date Submitted': created.toISOString().slice(0, 10),
-        'Month': created.toISOString().slice(0, 7),
-        Type: r.type,
-        Title: r.title,
-        Status: r.status,
-        Priority: r.priority,
-        'Product Category': r.category || '',
-        'Product Family': r.productFamily || '',
-        'Product Line': r.productLine || '',
-        'Product Name': r.productName,
-        'Deal / Account': r.dealAccount || '',
-        'Submitter Name': r.submitterName || '',
-        'Submitter Email': r.submitterEmail || '',
-        Description: r.description || '',
-        'Business Justification': r.justification || '',
-        'VBI Product & Services Feedback': r.vbiFeedback || '',
-      };
-    });
-
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(data, { header: data.length ? undefined : ['Request ID'] });
-    ws['!cols'] = [
-      { wch: 10 }, { wch: 14 }, { wch: 9 }, { wch: 22 }, { wch: 45 }, { wch: 11 }, { wch: 9 },
-      { wch: 22 }, { wch: 24 }, { wch: 26 }, { wch: 28 }, { wch: 24 }, { wch: 20 }, { wch: 28 },
-      { wch: 60 }, { wch: 60 }, { wch: 60 },
-    ];
-    ws['!autofilter'] = { ref: ws['!ref'] }; // filter buttons on the header row
-    XLSX.utils.book_append_sheet(wb, ws, 'Product Requests');
-
-    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-    const stamp = new Date().toISOString().slice(0, 10);
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename=vbi_product_requests_${stamp}.xlsx`);
-    res.send(buffer);
-  } catch (err) {
-    next(err);
-  }
+    const rows = requests.map((r) => ({
+      'Request ID': r.id,
+      'Date Submitted': isoDate(r.createdAt),
+      Month: isoDate(r.createdAt).slice(0, 7),
+      Type: r.type,
+      Title: r.title,
+      Status: r.status,
+      Priority: r.priority,
+      'Product Category': r.category || '',
+      'Product Family': r.productFamily || '',
+      'Product Line': r.productLine || '',
+      'Product Name': r.productName,
+      'Deal / Account': r.dealAccount || '',
+      'Submitter Name': r.submitterName || '',
+      'Submitter Email': r.submitterEmail || '',
+      Description: r.description || '',
+      'Business Justification': r.justification || '',
+      'VBI Product & Services Feedback': r.vbiFeedback || '',
+    }));
+    sendWorkbook(res, `vbi_product_requests_${stamp()}.xlsx`, [{ name: REQUEST_SHEET, ws: sheetFromRows(REQUEST_COLUMNS, rows) }]);
+  } catch (err) { next(err); }
 });
 
-export { BIZCASE_TEMPLATE_ROWS };
 export default router;

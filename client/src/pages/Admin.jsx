@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Upload, Search, Eye, EyeOff, Plus, Pencil } from 'lucide-react';
+import { Upload, Download, Search, Eye, EyeOff, Plus, Pencil } from 'lucide-react';
 import useProductStore from '../store/useProductStore.js';
 
 const TABS = [
@@ -19,6 +19,30 @@ async function postImport(url, file, apply) {
   return data;
 }
 
+// Download an export (the same layout the import reads)
+function ExportButton({ url, label = 'Export current data' }) {
+  const { showToast } = useProductStore();
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Export failed');
+      const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || 'export.xlsx';
+      const href = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = href; a.download = name; a.click();
+      URL.revokeObjectURL(href);
+    } catch (err) { showToast(err.message, 'warning'); }
+    setBusy(false);
+  };
+  return (
+    <button onClick={run} disabled={busy} className="flex items-center gap-1.5 border border-vf-border bg-white rounded-md px-3 py-1.5 text-xs font-semibold text-vf-dark hover:bg-vf-surface disabled:opacity-40 whitespace-nowrap">
+      <Download size={13} /> {busy ? 'Exporting…' : label}
+    </button>
+  );
+}
+
 function Stat({ label, value, tone }) {
   const color = tone === 'red' ? 'text-vf-red' : tone === 'green' ? 'text-vf-success' : 'text-vf-dark';
   return (
@@ -30,7 +54,7 @@ function Stat({ label, value, tone }) {
 }
 
 // File picker + Preview → Apply flow shared by both importers
-function ImportPanel({ title, description, accept = '.xlsx', onPreview, onApply, renderSummary, extraControls }) {
+function ImportPanel({ title, description, accept = '.xlsx', onPreview, onApply, renderSummary, extraControls, headerAction }) {
   const fileRef = useRef(null);
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState(null);
@@ -57,6 +81,7 @@ function ImportPanel({ title, description, accept = '.xlsx', onPreview, onApply,
           <h3 className="text-sm font-semibold text-vf-dark">{title}</h3>
           <p className="text-xs text-vf-muted mt-0.5 max-w-2xl leading-relaxed">{description}</p>
         </div>
+        {headerAction}
       </div>
 
       <div className="flex items-end gap-3 flex-wrap">
@@ -456,7 +481,8 @@ function TaxonomyTab() {
       )}
       <ImportPanel
         title="Upload product taxonomy"
-        description="Loads every product from the 'Prd List View' sheet as the master list. A product is shown in the Product Catalog when VBI Portal List is Yes, or New VBI Checked is Yes / Move to VBI. Products missing from the file are removed. Visibility you set manually below is kept on future uploads."
+        description="Loads every product from the 'Prd List View' sheet as the master list. A product is shown in the Product Catalog when VBI Portal List is Yes, or New VBI Checked is Yes / Move to VBI — unless the file's Show in Catalog column says Yes or No. Products missing from the file are removed. Visibility you set manually below is kept on future uploads. Export current data gives this same layout, so you can edit it and upload it back."
+        headerAction={<ExportButton url="/api/export/taxonomy" />}
         onPreview={(f) => postImport('/api/admin/taxonomy', f, false)}
         onApply={async (f) => { const r = await postImport('/api/admin/taxonomy', f, true); await load(); refreshFilters(); return r; }}
         renderSummary={(s) => <TaxonomySummary s={s} />}
@@ -571,9 +597,22 @@ function NpdSummary({ s }) {
         <Stat label="NPD actions" value={s.actionsInFile} />
         <Stat label="Epics" value={s.epicsInFile} />
         <Stat label="New initiatives" value={s.initiativesToCreate} tone="green" />
-        <Stat label="Updated initiatives" value={s.initiativesToUpdate} />
-        <Stat label="Blank epic rows skipped" value={s.placeholderEpicsSkipped} />
+        <Stat label="Changed initiatives" value={s.initiativesToUpdate} />
+        <Stat label="New / changed epics" value={`${s.epicsToCreate ?? 0} / ${s.epicsToUpdate ?? 0}`} />
       </div>
+      {s.changeCount > 0 ? (
+        <div className="border border-vf-border rounded-lg">
+          <div className="px-3 py-2 text-xs font-semibold text-vf-dark border-b border-vf-border bg-vf-surface">
+            {s.changeCount} change{s.changeCount === 1 ? '' : 's'} to existing initiatives and epics{s.changeCount > (s.changes?.length || 0) ? ` (first ${s.changes.length} shown)` : ''}
+          </div>
+          <ul className="max-h-64 overflow-y-auto text-[0.6875rem] text-vf-text divide-y divide-vf-border">
+            {(s.changes || []).map((c, i) => <li key={i} className="px-3 py-1.5">{c}</li>)}
+          </ul>
+        </div>
+      ) : (s.initiativesUnchanged > 0 && (
+        <div className="text-xs text-vf-muted">No changes to the {s.initiativesUnchanged} existing initiatives in the file.</div>
+      ))}
+      {s.placeholderEpicsSkipped > 0 && <div className="text-xs text-vf-muted">{s.placeholderEpicsSkipped} blank epic row(s) skipped.</div>}
       {s.newByRoadmapCategory && Object.keys(s.newByRoadmapCategory).length > 0 && (
         <div className="text-xs text-vf-muted">
           <span className="font-semibold text-vf-dark">Roadmap category (derived from epic categories and investment driver): </span>
@@ -592,13 +631,30 @@ function NpdSummary({ s }) {
   );
 }
 
+// NPD years: those in the portal, plus the year after the latest (to load a new cycle)
+function npdYearOptions(years) {
+  const nums = years.map((y) => parseInt(y.slice(2), 10)).filter(Number.isFinite);
+  const d = new Date();
+  const current = (d.getFullYear() + (d.getMonth() >= 3 ? 1 : 0)) % 100;
+  const next = (nums.length ? Math.max(...nums) : current) + 1;
+  return [...new Set([...years, `FY${String(next).padStart(2, '0')}`])].sort();
+}
+
 function NpdTab() {
-  const [fy, setFy] = useState('FY28');
-  const fyOptions = ['FY26', 'FY27', 'FY28', 'FY29', 'FY30'];
+  const [fy, setFy] = useState('');
+  const [fyOptions, setFyOptions] = useState([]);
+  useEffect(() => {
+    fetch('/api/export/years').then((r) => (r.ok ? r.json() : {})).catch(() => ({})).then((y) => {
+      const options = npdYearOptions(y.npd || []);
+      setFyOptions(options);
+      setFy((y.npd || []).slice(-1)[0] || options[0]);
+    });
+  }, []);
   return (
     <ImportPanel
       title="Import an NPD cycle"
-      description="Loads NPD Actions as initiatives and their Epics from the 'NPD Actions & Epics' sheet, for the selected year only — other years are not touched. Re-importing the same year updates the text from the file and keeps everything set in the portal: quarter, status, category, stage gates, epic checklists and sign-off."
+      description="Loads NPD Actions as initiatives and their Epics from the 'NPD Actions & Epics' sheet, for the selected year only — other years are not touched. Export current data gives the same file with the portal's columns added (quarter, status, budgets, scope, stage gates, budget reviews): edit it and upload it back. Filled-in cells update the portal, blank cells keep what it has, nothing is deleted, and the preview lists every change first."
+      headerAction={fy ? <ExportButton url={`/api/export/npd?fy=${fy}`} label={`Export ${fy}`} /> : null}
       onPreview={(f) => postImport(`/api/admin/npd?fy=${fy}`, f, false)}
       onApply={(f) => postImport(`/api/admin/npd?fy=${fy}`, f, true)}
       renderSummary={(s) => <NpdSummary s={s} />}
