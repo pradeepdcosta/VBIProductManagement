@@ -12,4 +12,3 @@ backups/
 
 # Taxonomy / NPD workbooks are uploaded through Admin; keep them out of git
 data/*.xlsx
-!data/prods.xlsx

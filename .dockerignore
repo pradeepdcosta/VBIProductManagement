@@ -10,8 +10,6 @@ node_modules
 client/node_modules
 server/node_modules
 client/dist
-# The taxonomy and NPD workbooks are uploaded through Admin, not baked into the image
-# (data/prods.xlsx is the starter list used on first start, so it stays)
-data/*.xlsx
-!data/prods.xlsx
+# Excel workbooks are uploaded through Admin, never baked into the image
+data/
 *.log

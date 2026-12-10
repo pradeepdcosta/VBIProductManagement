@@ -52,6 +52,7 @@ Edit `.env`:
 | `PORTAL_PORT` | Port on this server, default `3001` |
 | `SEED_DEMO_DATA` | `true` shows the placeholder figures (see below). Leave as `true`. |
 | `COOKIE_SECURE` | `true` if users open the portal over **https** (recommended). `false` only for plain `http://`; otherwise sign-in won't stick. |
+| `ALLOW_EMPTY_DATABASE` | **First install only:** `true` for the very first start, then back to `false` (see below). |
 
 Keep `.env` private and never commit it.
 
@@ -61,12 +62,20 @@ Keep `.env` private and never commit it.
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-The first start takes a few minutes. On every start the portal automatically:
+The first start takes a few minutes. On every start the portal:
 
-1. applies database updates (migrations);
-2. on an empty database, loads a starter product list and sample data;
+1. **checks its database:** the log shows which database it connected to and what it holds
+   (e.g. `Contains: 541 products, 50 NPD actions, 166 epics, 12 product requests, …`).
+   **If the database is empty, it refuses to start** ("STOPPED: the portal is connected to an EMPTY database")
+   unless `ALLOW_EMPTY_DATABASE=true`. This stops a redeploy from silently starting on a new, blank database;
+2. applies database updates (new tables / columns only; existing data is kept);
 3. creates the first admin login from `.env` (only while no users exist);
 4. starts on `http://<server>:<PORTAL_PORT>`.
+
+The portal contains **no built-in data**: everything it shows comes from its database, loaded in step 4 below.
+
+**First install:** set `ALLOW_EMPTY_DATABASE=true` in `.env` for the first start. Once the portal is up,
+set it back to `false` and run `docker compose -f docker-compose.prod.yml up -d` again.
 
 Check it's running:
 
@@ -81,7 +90,7 @@ curl http://localhost:3001/health
 
 1. Open the portal, click **Enter Portal** and sign in with `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD`.
 2. Go to **Admin → Product Taxonomy** and upload `8-Oct-26-Product Taxonomy - VGE VBI.xlsx`:
-   1. Click **Preview**. Expect 541 rows, 151 shown in catalog, and the starter products listed as removed.
+   1. Click **Preview**. Expect 541 rows and 151 shown in catalog.
    2. Click **Apply**.
 3. Go to **Admin → NPD Import**:
    1. Choose **FY28** and upload `FY28_NPD_VBI_Responses_v2.xlsx`.
@@ -100,10 +109,9 @@ data is entered:
 - **Cost Management:** a placeholder cost breakdown per product line. Editable in each line's breakdown sheet.
 - **Trading Performance:** per region, a €10M AOV target (50% won), €15M pipeline and €10M revenue target (50% achieved).
 - **Product drawer:** coverage and distributors.
-- **Business Case:** three generic placeholder P&Ls (Cisco Catalyst SDN: Approved; MPN Connectivity and Fortinet SD-WAN/SASE: In Review). These are created on an empty database only.
 
-Real figures entered in the portal always replace the placeholders.
-Setting `SEED_DEMO_DATA=false` and restarting hides the cost and trading placeholders. On a new install it also skips the placeholder business cases.
+Placeholders are never stored in the database or exported: they are calculated on screen only where
+no real figures exist, and real figures always replace them. `SEED_DEMO_DATA=false` hides them.
 
 ---
 
@@ -147,15 +155,26 @@ docker compose -f docker-compose.prod.yml exec -T postgres psql -U vbi vbi_produ
 
 ### Updating to a new version
 
-1. Take a backup first.
-2. Replace the code with the new version, keeping your `.env`.
+The data lives in a Docker **volume**, which Docker names after the **folder** the portal runs from
+(`<folder>_portal-db`). **Always update in the same folder.** Extracting a new version into a new folder
+gives it a new, empty database, and the portal will refuse to start (your data is still in the old volume).
+
+1. Take a backup first (above).
+2. Copy the new version's files **over the existing folder**, keeping your `.env` (with `ALLOW_EMPTY_DATABASE=false`).
 3. Run:
 
    ```bash
    docker compose -f docker-compose.prod.yml up -d --build
    ```
 
-Database updates are applied automatically on start. Data is kept.
+4. Check the log shows your data: `docker compose -f docker-compose.prod.yml logs portal` should show
+   `Contains: 541 products, …` with your real counts.
+
+Database updates are applied automatically on start and never remove existing data.
+
+**If it stopped with "connected to an EMPTY database":** the new version is not using your existing
+database. Run `docker volume ls`: your data is in the `…_portal-db` volume of the folder you used
+before. Go back to that folder (or restore your latest backup). Do not set `ALLOW_EMPTY_DATABASE`.
 
 ### Logs, restart, stop
 
@@ -212,7 +231,8 @@ You need **Node.js 22 LTS or newer** and **PostgreSQL 14+**.
    npm run build
    ```
 
-3. Start the portal. This applies migrations, seeds an empty database, then starts:
+3. Start the portal. This checks the database, applies database updates, then starts
+   (set `ALLOW_EMPTY_DATABASE=true` for the very first start only):
 
    ```bash
    node server/scripts/start.mjs
@@ -241,11 +261,10 @@ Database schema changes are Prisma migrations in `server/prisma/migrations`.
 ```
 client/                 React web app
 server/                 Express API
-  prisma/               schema, migrations, starter seed
+  prisma/               schema and migrations
   routes/               API endpoints
   lib/                  sign-in, business-case calculator
-  scripts/start.mjs     production start (migrate → seed → serve)
-data/prods.xlsx         starter product list (replaced by the taxonomy upload)
+  scripts/start.mjs     production start (check database → migrate → serve)
 Dockerfile              production image
 docker-compose.prod.yml full server stack (database + portal)
 docker-compose.yml      database only, for local development
