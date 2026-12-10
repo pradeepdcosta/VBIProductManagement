@@ -107,7 +107,7 @@ export default function LandingPage({ onEnter }) {
         color: 'rgba(255,255,255,0.45)',
         letterSpacing: '0.5px',
       }}>
-        VBI &middot; FY27
+        VBI &middot; FY28
       </div>
     </div>
   );

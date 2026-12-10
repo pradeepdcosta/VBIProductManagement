@@ -240,6 +240,11 @@ model NpdInitiative {
   vbiResponse           String?  @map("vbi_response") @db.Text
   // VBI outcome per budget review stage: { day1, day2, day3, final } = 'Approved' | 'Not approved' | null
   dbReview              Json?    @map("db_review")
+  // Set by hand: Active | Inactive | Deprioritised | Deferred | Removed from Scope. The initiative is
+  // also out of scope automatically while any dbReview stage is 'Not approved' (lib/scope.js).
+  // scopeHistory = [{ status, from, reason, by, at, auto? }] — every change, oldest first.
+  scopeStatus           String   @default("Active") @map("scope_status")
+  scopeHistory          Json?    @map("scope_history")
 
   @@index([fy, externalId])
   @@map("npd_initiatives")

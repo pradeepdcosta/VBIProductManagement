@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma.js';
 import { tradingRowsFor, DEFAULT_TRADING_FY } from './trading.js';
+import { isOutOfScope, manualScopeEntry, autoScopeEntry, appendHistory } from '../lib/scope.js';
 
 const router = Router();
 
@@ -260,7 +261,31 @@ router.put('/npd-initiatives/:id', async (req, res, next) => {
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid id' });
     const { data, error } = cleanInitiative(req.body, true);
     if (error) return res.status(400).json({ error });
+    if (data.dbReview) {
+      // Log it when the review edit moves the initiative in or out of scope automatically
+      const current = await prisma.npdInitiative.findUnique({ where: { id }, select: { dbReview: true, scopeHistory: true } });
+      const entry = current && autoScopeEntry(current.dbReview, data.dbReview, req.user?.email);
+      if (entry) data.scopeHistory = appendHistory(current.scopeHistory, entry);
+    }
     const updated = await prisma.npdInitiative.update({ where: { id }, data });
+    res.json(updated);
+  } catch (err) { next(err); }
+});
+
+// PUT /api/products/npd-initiatives/:id/scope { status, reason } — mark an initiative out of scope
+// by hand (or back to Active). It is kept, with the reason and full history of changes.
+router.put('/npd-initiatives/:id/scope', async (req, res, next) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) return res.status(400).json({ error: 'Invalid id' });
+    const current = await prisma.npdInitiative.findUnique({ where: { id }, select: { scopeStatus: true, scopeHistory: true } });
+    if (!current) return res.status(404).json({ error: 'Not found' });
+    const { entry, error } = manualScopeEntry(current, req.body, req.user?.email);
+    if (error) return res.status(400).json({ error });
+    const updated = await prisma.npdInitiative.update({
+      where: { id },
+      data: { scopeStatus: entry.status, scopeHistory: appendHistory(current.scopeHistory, entry) },
+    });
     res.json(updated);
   } catch (err) { next(err); }
 });
@@ -290,15 +315,15 @@ router.get('/npd-initiatives', async (req, res, next) => {
         where,
         orderBy: [{ fy: 'asc' }, { quarter: 'asc' }, { portfolio: 'asc' }],
       }),
-      prisma.npdEpic.groupBy({ by: ['initiativeId', 'vbiImportance', 'scopeStatus'], _count: { _all: true } }),
+      prisma.npdEpic.findMany({ select: { initiativeId: true, vbiImportance: true, scopeStatus: true, dbReview: true } }),
     ]);
-    // Epic count and the importance levels of each initiative's active epics
-    // (out-of-scope epics are kept but don't count)
+    // Epic count and the importance levels of each initiative's in-scope epics
+    // (out-of-scope epics, by hand or by a 'Not approved' budget review, are kept but don't count)
     const epicsById = new Map();
     for (const c of epicCounts) {
       const e = epicsById.get(c.initiativeId) || { count: 0, outOfScope: 0, levels: [] };
-      if (c.scopeStatus !== 'Active') { e.outOfScope += c._count._all; epicsById.set(c.initiativeId, e); continue; }
-      e.count += c._count._all;
+      if (isOutOfScope(c)) { e.outOfScope += 1; epicsById.set(c.initiativeId, e); continue; }
+      e.count += 1;
       if (c.vbiImportance) e.levels.push(c.vbiImportance);
       epicsById.set(c.initiativeId, e);
     }

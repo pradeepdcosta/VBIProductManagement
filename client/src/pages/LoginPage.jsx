@@ -87,7 +87,7 @@ export default function LoginPage() {
           </p>
         </form>
 
-        <div className="text-center text-xs text-white/45 mt-8 tracking-wide">VBI &middot; FY27</div>
+        <div className="text-center text-xs text-white/45 mt-8 tracking-wide">VBI &middot; FY28</div>
       </div>
     </div>
   );
