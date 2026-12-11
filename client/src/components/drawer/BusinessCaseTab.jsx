@@ -14,16 +14,21 @@ const fiveYear = (calc, item) => {
   return cells.length ? cells.reduce((s, v) => s + v, 0) : null;
 };
 
-// Business cases are held per product line; shows the line's case for every product on it
+// Shows the product's own business case when it has one, otherwise its product line's
 export default function BusinessCaseTab({ product, lineProducts, onOpenCase }) {
   const navigate = useNavigate();
   const [bc, setBc] = useState(undefined);
+  const [own, setOwn] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
     setBc(undefined);
     const params = new URLSearchParams({ productFamily: product.family, productLine: product.productLine });
-    getJson(`/api/business-cases/line?${params}`).then((j) => setBc(j.case)).catch((err) => setError(err.message));
+    const productParams = new URLSearchParams({ ...Object.fromEntries(params), productName: product.name });
+    getJson(`/api/business-cases/line?${productParams}`)
+      .then((j) => (j.case ? { case: j.case, own: true } : getJson(`/api/business-cases/line?${params}`).then((l) => ({ case: l.case, own: false }))))
+      .then((r) => { setOwn(r.own); setBc(r.case); })
+      .catch((err) => setError(err.message));
   }, [product.id]);
 
   if (error) return <ErrorNote message={error} />;
@@ -31,7 +36,8 @@ export default function BusinessCaseTab({ product, lineProducts, onOpenCase }) {
 
   const openCase = () => {
     onOpenCase?.();
-    navigate(`/business-case?line=${encodeURIComponent(`${product.family}|${product.productLine}`)}`);
+    const line = encodeURIComponent(`${product.family}|${product.productLine}`);
+    navigate(`/business-case?line=${line}${own ? `&product=${encodeURIComponent(product.name)}` : ''}`);
   };
 
   const products = (
@@ -39,7 +45,7 @@ export default function BusinessCaseTab({ product, lineProducts, onOpenCase }) {
       productLine={product.productLine}
       products={lineProducts}
       currentId={product.id}
-      note="The business case covers the whole product line and these products."
+      note={own ? "This product has its own business case; the others are covered by the product line's case or their own." : 'The business case covers the whole product line and these products.'}
     />
   );
 
@@ -62,8 +68,13 @@ export default function BusinessCaseTab({ product, lineProducts, onOpenCase }) {
   return (
     <div>
       <SectionTitle right={<span className={`px-2 py-0.5 rounded-full text-[0.625rem] font-semibold ${STATUS_STYLE[bc.status] || 'bg-gray-500 text-white'}`}>{bc.status}</span>}>
-        Business Case · FY27–FY31
+        {own ? 'Product business case' : 'Product line business case'} · FY27–FY31
       </SectionTitle>
+      {own && (
+        <div className={`text-[0.6875rem] mb-2 font-semibold ${bc.includeInLine ? 'text-green-700' : 'text-vf-muted'}`}>
+          {bc.includeInLine ? `Included in the ${product.productLine} total` : `Standalone — not added into the ${product.productLine} total`}
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-2.5">
         <Stat label="Total Revenue" value={fmtMoney(revenue, 'm')} />
         <Stat label="Sales Variable Margin" value={fmtMoney(margin, 'm')} sub={revenue ? `${Math.round((margin / revenue) * 100)}% of revenue` : null} />

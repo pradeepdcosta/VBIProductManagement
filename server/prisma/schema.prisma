@@ -171,11 +171,15 @@ model SlaData {
   @@map("sla_data")
 }
 
-// Business case per product line (productFamily + productLine), FY27–FY31 P&L
+// Business case, FY27–FY31 P&L. Either for a whole product line (productName = '') or for one
+// product of that line (productName = the catalog product's name). The product line total is the
+// line's own case plus the product cases with includeInLine = true; the others are standalone.
 model BusinessCase {
   id            Int     @id @default(autoincrement())
   productFamily String  @map("product_family")
   productLine   String  @map("product_line")
+  productName   String  @default("") @map("product_name")
+  includeInLine Boolean @default(false) @map("include_in_line")
   npv           Float?
   roi           Float?
   irr           Float?
@@ -186,7 +190,7 @@ model BusinessCase {
 
   lines   BusinessCaseLine[]
 
-  @@unique([productFamily, productLine])
+  @@unique([productFamily, productLine, productName])
   @@map("business_cases")
 }
 

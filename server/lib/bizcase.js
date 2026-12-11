@@ -133,3 +133,16 @@ export function linesForStorage(calculated) {
     ...calculated[row.lineItem],
   }));
 }
+
+// Add up the input values of several business cases (for the product line total).
+// A cell stays null when it is blank in every case.
+export function sumValues(list) {
+  const out = {};
+  for (const row of BIZCASE_ROWS.filter((r) => r.input)) {
+    out[row.lineItem] = Object.fromEntries(FY_KEYS.map((fy) => {
+      const parts = list.map((v) => v?.[row.lineItem]?.[fy]).filter((x) => x != null);
+      return [fy, parts.length ? round(parts.reduce((s, x) => s + x, 0)) : null];
+    }));
+  }
+  return out;
+}

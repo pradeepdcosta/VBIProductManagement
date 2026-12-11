@@ -403,9 +403,11 @@ router.get('/:id', async (req, res, next) => {
       },
     });
     if (!product) return res.status(404).json({ error: 'Product not found' });
-    // Business cases belong to the product's line (family + line)
+    // The product's own business case if it has one, otherwise its product line's
     const bizCase = await prisma.businessCase.findUnique({
-      where: { productFamily_productLine: { productFamily: product.family, productLine: product.productLine } },
+      where: { productFamily_productLine_productName: { productFamily: product.family, productLine: product.productLine, productName: product.name } },
+    }) || await prisma.businessCase.findUnique({
+      where: { productFamily_productLine_productName: { productFamily: product.family, productLine: product.productLine, productName: '' } },
     });
     // Products without uploaded trading data show the placeholder profile (flagged)
     res.json({ ...product, bizCase, trading: tradingRowsFor(product, product.trading, DEFAULT_TRADING_FY) });
@@ -511,14 +513,13 @@ router.get('/:id/sla', async (req, res, next) => {
   }
 });
 
-// GET /api/products/:id/bizcase — the business case of the product's line
+// GET /api/products/:id/bizcase — the product's own business case, otherwise its line's
 router.get('/:id/bizcase', async (req, res, next) => {
   try {
-    const product = await prisma.product.findUnique({ where: { id: parseInt(req.params.id) }, select: { family: true, productLine: true } });
+    const product = await prisma.product.findUnique({ where: { id: parseInt(req.params.id) }, select: { name: true, family: true, productLine: true } });
     if (!product) return res.status(404).json({ error: 'Product not found' });
-    const bc = await prisma.businessCase.findUnique({
-      where: { productFamily_productLine: { productFamily: product.family, productLine: product.productLine } },
-    });
+    const key = (productName) => ({ productFamily_productLine_productName: { productFamily: product.family, productLine: product.productLine, productName } });
+    const bc = await prisma.businessCase.findUnique({ where: key(product.name) }) || await prisma.businessCase.findUnique({ where: key('') });
     res.json(bc);
   } catch (err) {
     next(err);

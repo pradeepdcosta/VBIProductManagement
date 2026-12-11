@@ -178,14 +178,15 @@ router.get('/sla', async (req, res, next) => {
 });
 
 // ─── Business cases ───────────────────────────────────────────────────────────
-// One "P&L" sheet per business case: B1 product line, D1 product family, header on row 3,
-// one row per P&L line, then the FY27-FY31 summary (Payback in years).
+// One "P&L" sheet per business case: B1 product line, D1 product family, B2 the product (blank for
+// the product line's own case), D2 whether a product case is included in the product line total,
+// header on row 3, one row per P&L line, then the FY27-FY31 summary (Payback in years).
 
-function bizcaseSheet({ productLine = '', productFamily = '', status = '', lines = [], npv = '', roi = '', irr = '', paybackMonths = null }) {
+function bizcaseSheet({ productLine = '', productFamily = '', productName = '', includeInLine = false, status = '', lines = [], npv = '', roi = '', irr = '', paybackMonths = null }, template = false) {
   const byItem = new Map(lines.map((l) => [l.lineItem, l]));
   const aoa = [
     ['Product Line:', productLine, 'Family:', productFamily, 'Status:', status, ''],
-    [''],
+    ['Product:', productName, 'Include in product line total:', productName ? (includeInLine ? 'Yes' : 'No') : '', template ? '← leave Product blank for a product line business case' : ''],
     ['Business Case P&L', 'FY27 (€m)', 'FY28 (€m)', 'FY29 (€m)', 'FY30 (€m)', 'FY31 (€m)', 'Total FY27-FY31 (€m)'],
   ];
   for (const row of BIZCASE_ROWS) {
@@ -213,6 +214,8 @@ router.get('/bizcase-template', async (req, res, next) => {
       [''],
       ['Instructions:'],
       ['1. On the "P&L" sheet, fill in the Product Line in cell B1 and its Product Family in D1 (as in the catalog), or choose the line when uploading from the Business Case page'],
+      ['   For a business case of one product: put the product name (as in the catalog) in B2, and Yes / No in D2 to include it in the product line total or keep it standalone'],
+      ['   Leave B2 blank for the business case of the whole product line'],
       ['2. Enter values in the FY27-FY31 columns (in €M)'],
       ['3. Fill in the summary at the bottom (NPV, RoI, IRR, Payback in years)'],
       ['4. Upload via Import / Export → Business Cases, or from the Business Case page'],
@@ -225,7 +228,7 @@ router.get('/bizcase-template', async (req, res, next) => {
     instructions['!cols'] = [{ wch: 120 }];
     sendWorkbook(res, 'vbi_business_case_template.xlsx', [
       { name: 'Instructions', ws: instructions },
-      { name: 'P&L', ws: bizcaseSheet({}) },
+      { name: 'P&L', ws: bizcaseSheet({}, true) },
     ]);
   } catch (err) { next(err); }
 });
@@ -235,13 +238,13 @@ router.get('/bizcase', async (req, res, next) => {
   try {
     const cases = await prisma.businessCase.findMany({
       include: { lines: true },
-      orderBy: [{ productFamily: 'asc' }, { productLine: 'asc' }],
+      orderBy: [{ productFamily: 'asc' }, { productLine: 'asc' }, { productName: 'asc' }],
     });
     if (cases.length === 0) return res.status(404).json({ error: 'There are no business cases to export yet' });
     const used = new Set();
     const sheets = cases.map((bc) => {
       // Sheet names: "P&L - <line>", max 31 characters, unique
-      let name = `P&L - ${bc.productLine}`.replace(/[\\/?*[\]:]/g, '').slice(0, 31);
+      let name = `P&L - ${bc.productName || bc.productLine}`.replace(/[\\/?*[\]:]/g, '').slice(0, 31);
       for (let n = 2; used.has(name); n++) name = `${name.slice(0, 27)} (${n})`;
       used.add(name);
       return { name, ws: bizcaseSheet(bc) };

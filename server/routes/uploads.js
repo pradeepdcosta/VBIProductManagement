@@ -298,8 +298,9 @@ router.post('/requests', upload.single('file'), handle(async (req) => {
 }));
 
 // ─── Business cases ───────────────────────────────────────────────────────────
-// Reads every "P&L" sheet: B1 product line, D1 product family, header on row 3, one row per
-// P&L line, then the FY27-FY31 summary (Payback in years). A template, a single export or the
+// Reads every "P&L" sheet: B1 product line, D1 product family, row 2 the product (B2, blank for the
+// product line's own case) and whether it is included in the product line total (D2 Yes / No),
+// header on row 3, one row per P&L line, then the FY27-FY31 summary (Payback in years). A template, a single export or the
 // export of all business cases can be uploaded. The query's productFamily + productLine pick
 // the line for a single-sheet file (Business Case page).
 
@@ -371,24 +372,43 @@ router.post('/bizcase', upload.single('file'), handle(async (req) => {
       if (distinct.length > 1) { problems.push(`${sheetName}: "${name}" is a product line in more than one family — put the family in cell D1`); continue; }
       line = distinct[0];
     }
-    const key = `${line.family}|${line.productLine}`;
-    if (seen.has(key)) { problems.push(`${sheetName}: ${line.productLine} appears on more than one sheet`); continue; }
+    // Product case: row 2 "Product:" in A2, the catalog product's name in B2 (or the product chosen on upload)
+    let productName = '';
+    let include;
+    const askedProduct = names.length === 1 ? str(req.query.productName) : '';
+    const fileProduct = lower(rows[1]?.[0]).startsWith('product') ? str(rows[1]?.[1]) : '';
+    if (askedProduct || fileProduct) {
+      const wanted = askedProduct || fileProduct;
+      const product = catalogLines.find((l) => l.family === line.family && l.productLine === line.productLine && lower(l.name) === lower(wanted));
+      if (!product) { problems.push(`${sheetName}: "${wanted}" is not a catalog product of ${line.productLine}`); continue; }
+      productName = product.name;
+      if (lower(rows[1]?.[2]).startsWith('include')) {
+        const v = lower(rows[1]?.[3]);
+        if (['yes', 'y'].includes(v)) include = true;
+        else if (['no', 'n'].includes(v)) include = false;
+        else if (v) { problems.push(`${sheetName}: "Include in product line total" (D2) must be Yes or No`); continue; }
+      }
+    }
+    const key = `${line.family}|${line.productLine}|${productName}`;
+    const label = productName ? `${productName} (${line.productLine})` : line.productLine;
+    if (seen.has(key)) { problems.push(`${sheetName}: ${label} appears on more than one sheet`); continue; }
     seen.add(key);
     const parsed = parseBizcaseSheet(rows, sheetName);
     problems.push(...parsed.problems);
     const { values, error } = cleanValues(valuesFromLines(parsed.lineItems));
     if (error) { problems.push(`${sheetName}: ${error}`); continue; }
-    ready.push({ line, values, metrics: parsed.metrics });
+    ready.push({ line, productName, include, label, values, metrics: parsed.metrics });
   }
   rejectIfProblems(problems);
 
   await prisma.$transaction(async (tx) => {
-    for (const { line, values, metrics } of ready) {
+    for (const { line, productName, include, values, metrics } of ready) {
       const stored = linesForStorage(calculate(values));
       const bizCase = await tx.businessCase.upsert({
-        where: { productFamily_productLine: { productFamily: line.family, productLine: line.productLine } },
-        create: { productFamily: line.family, productLine: line.productLine, status: 'Draft', ...metrics },
-        update: metrics,
+        where: { productFamily_productLine_productName: { productFamily: line.family, productLine: line.productLine, productName } },
+        // a new product case starts standalone unless the file says to include it
+        create: { productFamily: line.family, productLine: line.productLine, productName, includeInLine: include ?? false, status: 'Draft', ...metrics },
+        update: { ...metrics, ...(include === undefined ? {} : { includeInLine: include }) },
       });
       await tx.businessCaseLine.deleteMany({ where: { businessCaseId: bizCase.id } });
       await tx.businessCaseLine.createMany({ data: stored.map((l) => ({ businessCaseId: bizCase.id, ...l })) });
@@ -397,7 +417,7 @@ router.post('/bizcase', upload.single('file'), handle(async (req) => {
 
   const filled = (v) => BIZCASE_ROWS.filter((r) => r.input && Object.values(v[r.lineItem]).some((x) => x != null)).length;
   const message = ready.length === 1
-    ? `Imported business case for "${ready[0].line.productLine}" (${filled(ready[0].values)} input lines; totals recalculated)`
+    ? `Imported business case for "${ready[0].label}" (${filled(ready[0].values)} input lines; totals recalculated)`
     : `Imported ${ready.length} business cases (totals recalculated)`;
   return { imported: ready.length, message };
 }));
