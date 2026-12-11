@@ -6,7 +6,9 @@
 // For the very first install only, set ALLOW_EMPTY_DATABASE=true.
 
 import { PrismaClient } from '@prisma/client';
+import { ensureDatabaseUrl } from './database-url.mjs';
 
+ensureDatabaseUrl();
 const prisma = new PrismaClient();
 
 // "host:port/database" from DATABASE_URL, without the user name or password
@@ -59,7 +61,8 @@ async function main() {
     '',
     '  On a redeploy this means the portal is NOT pointing at the database that holds',
     '  your data — e.g. the new version was installed in a different folder (Docker',
-    '  creates a new, empty database volume per folder) or DATABASE_URL has changed.',
+    '  creates a new, empty database volume per folder), a new app was created on the',
+    '  hosting platform (each app gets its own new database), or DATABASE_URL changed.',
     '  Your data is not deleted: point the portal back at the existing database.',
     '  See README → "Updating to a new version".',
     '',
@@ -68,7 +71,7 @@ async function main() {
     '================================================================================',
     '',
   ].join('\n'));
-  process.exitCode = 1;
+  process.exitCode = 3; // start.mjs shows an explanation page for this
 }
 
 main()
