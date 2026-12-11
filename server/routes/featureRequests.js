@@ -46,11 +46,13 @@ router.put('/by-token/:token', async (req, res, next) => {
   }
 });
 
-// POST /api/requests
+// POST /api/requests — a new request. The VBI product team's feedback is not part of a new
+// request: it's added afterwards (on the request, or by the product team through the review link).
 router.post('/', async (req, res, next) => {
   try {
+    const { vbiFeedback, ...fields } = req.body || {};
     const request = await prisma.featureRequest.create({
-      data: { ...req.body, token: randomUUID() },
+      data: { ...fields, token: randomUUID() },
     });
     res.status(201).json(request);
   } catch (err) {

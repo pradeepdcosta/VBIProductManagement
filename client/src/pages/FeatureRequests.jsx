@@ -571,16 +571,6 @@ export default function FeatureRequests() {
               rows={3}
             />
           </div>
-          <div className="mb-3">
-            <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide block mb-1">VBI Product &amp; Services Feedback</label>
-            <textarea
-              className="w-full border border-vf-border rounded-md px-2.5 py-1.5 text-xs font-sans focus:outline-none focus:border-vf-red resize-y min-h-[70px]"
-              placeholder="Feedback on existing VBI products and services…"
-              value={form.vbiFeedback || ''}
-              onChange={(e) => setForm({ ...form, vbiFeedback: e.target.value })}
-              rows={3}
-            />
-          </div>
           <button
             type="submit"
             className="bg-vf-red text-white border-none rounded-lg px-5 py-2 text-[0.8125rem] font-medium cursor-pointer font-sans hover:bg-vf-red-hover"

@@ -337,18 +337,6 @@ export default function PublicSubmitPage() {
               />
             </div>
 
-            {/* VBI Feedback */}
-            <div className="flex flex-col gap-1">
-              <label className="text-[0.6875rem] font-semibold text-vf-muted uppercase tracking-wide">VBI Product &amp; Services Feedback</label>
-              <textarea
-                className="w-full border border-vf-border rounded-md px-2.5 py-1.5 text-xs font-sans focus:outline-none focus:border-vf-red resize-y min-h-[70px]"
-                placeholder="Feedback on existing VBI products and services…"
-                value={form.vbiFeedback}
-                onChange={(e) => setForm({ ...form, vbiFeedback: e.target.value })}
-                rows={3}
-              />
-            </div>
-
             <button
               type="submit"
               disabled={submitting}
