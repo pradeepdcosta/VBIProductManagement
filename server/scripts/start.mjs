@@ -14,7 +14,7 @@ import { ensureDatabaseUrl } from './database-url.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..', '..');
-const PORT = process.env.API_PORT || process.env.PORT || 3001;
+const PORT = process.env.PORT || process.env.API_PORT || 3001; // the hosting platform's PORT wins
 
 function run(cmd, args) {
   console.log(`▶ ${cmd} ${args.join(' ')}`);

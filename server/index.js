@@ -22,7 +22,7 @@ import { requireAuth, ensureInitialUser, pruneSessions } from './lib/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-const PORT = process.env.API_PORT || process.env.PORT || 3001;
+const PORT = process.env.PORT || process.env.API_PORT || 3001; // the hosting platform's PORT wins
 
 // Behind Railway's / the office load balancer's proxy: use the real client IP
 if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
