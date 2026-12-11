@@ -14,7 +14,11 @@ import { ensureDatabaseUrl } from './database-url.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..', '..');
-const PORT = process.env.PORT || process.env.API_PORT || 3001; // the hosting platform's PORT wins
+// In production the hosting platform's PORT wins (e.g. DaVinci: 8080) even if API_PORT is left over;
+// on a PC API_PORT wins (tools there may set PORT for the web app)
+const PORT = process.env.NODE_ENV === 'production'
+  ? process.env.PORT || process.env.API_PORT || 3001
+  : process.env.API_PORT || process.env.PORT || 3001;
 
 function run(cmd, args) {
   console.log(`▶ ${cmd} ${args.join(' ')}`);
