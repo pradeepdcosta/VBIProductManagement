@@ -105,6 +105,13 @@ export default function ProductCatalog() {
     return acc;
   }, {});
 
+  // Within each family, group by product line: Family → Product line → Products
+  const linesOf = (products) => Object.entries(products.reduce((acc, p) => {
+    (acc[p.productLine || 'Unassigned'] = acc[p.productLine || 'Unassigned'] || []).push(p);
+    return acc;
+  }, {})).sort(([a], [b]) => a.localeCompare(b));
+  const lineCount = new Set(categoryProducts.map((p) => `${p.family}|${p.productLine}`)).size;
+
   const tiles = toDisplayTiles(summary);
   const totalProducts = summary.reduce((s, c) => s + c.products, 0);
 
@@ -209,7 +216,7 @@ export default function ProductCatalog() {
               </span>
             )}
             <span className="text-[0.6875rem] text-vf-muted ml-auto">
-              {categoryProducts.length} products · {Object.keys(byFamily).length} families
+              {Object.keys(byFamily).length} families · {lineCount} product lines · {categoryProducts.length} products
             </span>
           </div>
 
@@ -225,24 +232,35 @@ export default function ProductCatalog() {
                 <div key={family} className="bg-white border border-vf-border rounded-xl overflow-hidden">
                   {/* Family header */}
                   <div className="flex items-center gap-2 px-5 py-3 border-b border-vf-border bg-vf-surface">
-                    <span className="text-[0.75rem] font-semibold text-vf-dark">{family}</span>
-                    <span className="ml-1 bg-vf-border text-vf-muted rounded-full px-2 py-px text-[0.625rem] font-semibold">
-                      {products.length}
+                    <span className="text-[0.5625rem] font-bold uppercase tracking-wider text-vf-muted">Product family</span>
+                    <span className="text-[0.8125rem] font-semibold text-vf-dark">{family}</span>
+                    <span className="ml-auto text-[0.6875rem] text-vf-muted">
+                      {linesOf(products).length} product line{linesOf(products).length === 1 ? '' : 's'} · {products.length} product{products.length === 1 ? '' : 's'}
                     </span>
                   </div>
 
-                  {/* Products grid */}
-                  <div className="grid grid-cols-3 gap-px bg-vf-border">
-                    {products.map((p) => (
-                      <div
-                        key={p.id}
-                        onClick={() => openDrawer(p.id)}
-                        className="bg-white px-4 py-3 cursor-pointer hover:bg-[#fdf9f9] transition-colors group"
-                      >
-                        <div className="text-[0.8125rem] font-medium text-vf-text group-hover:text-vf-red transition-colors leading-snug">
-                          {p.name}
+                  {/* One block per product line */}
+                  <div className="divide-y divide-vf-border">
+                    {linesOf(products).map(([line, items]) => (
+                      <div key={line} className="flex">
+                        <div className="w-56 flex-shrink-0 px-5 py-3 border-r border-vf-border bg-[#fcfbfa]">
+                          <div className="text-[0.5625rem] font-bold uppercase tracking-wider text-vf-muted">Product line</div>
+                          <div className="text-[0.75rem] font-semibold text-vf-dark mt-0.5 leading-snug">{line}</div>
+                          <div className="text-[0.625rem] text-vf-muted mt-0.5">{items.length} product{items.length === 1 ? '' : 's'}</div>
                         </div>
-                        <div className="text-[0.6875rem] text-vf-muted mt-0.5 truncate">{p.productLine}</div>
+                        <div className="flex-1 grid grid-cols-3">
+                          {items.map((p) => (
+                            <div
+                              key={p.id}
+                              onClick={() => openDrawer(p.id)}
+                              className="px-4 py-3 cursor-pointer hover:bg-[#fdf9f9] transition-colors group border-b border-r border-vf-border/60"
+                            >
+                              <div className="text-[0.8125rem] font-medium text-vf-text group-hover:text-vf-red transition-colors leading-snug">
+                                {p.name}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     ))}
                   </div>
