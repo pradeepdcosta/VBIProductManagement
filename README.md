@@ -18,8 +18,15 @@ In production the API also serves the web app, so the whole portal is **one cont
 3. `FY28_NPD_VBI_Responses_v2.xlsx` is the FY28 NPD cycle.
 4. The email address for the first admin login.
 
-The two Excel files are **not** part of the code. They are uploaded through the portal's
-Admin page after installation (step 4 below).
+The two Excel files are **not** part of the code. They are uploaded **once**, through the portal's
+Admin page, on the **first installation only** (step 4 below).
+
+> **Updating to a new version does not need them again.** The portal's data (products, NPD,
+> product requests, business cases, costs, everything the team enters) lives in the portal's
+> database, which is kept when the code is updated. Never re-upload these files after an update to
+> "get the data back": if data is missing after an update, the portal was started on a different
+> (new, empty) database, and it will refuse to start and say so. See
+> [Updating to a new version](#updating-to-a-new-version).
 
 ---
 
@@ -86,7 +93,7 @@ curl http://localhost:3001/health
 
 `/health` should return `{"status":"ok",...}`.
 
-### 4. First sign-in and loading the data
+### 4. First sign-in and loading the data (first install only)
 
 1. Open the portal, click **Enter Portal** and sign in with `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD`.
 2. Go to **Admin → Product Taxonomy** and upload `8-Oct-26-Product Taxonomy - VGE VBI.xlsx`:
